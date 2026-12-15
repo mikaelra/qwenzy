@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Test Qwen talking back. Everything runs on your Qwen server; nothing is saved in any chat.
+
+  tts-test setup                  install the voices on the running Qwen server (~10 min, in the background)
+  tts-test ask [--no] "message"   ask Qwen in voice mode, print the reply, speak it with every voice
+  tts-test say [--no] "text"      speak your own text with every voice
+  tts-test replay                 play the last set of recordings again
+  tts-test voices [filter]        hear sample clips of every voice you can pick (no server needed),
+                                  e.g. "tts-test voices bf" for only the British women
+
+--no = Norwegian: Qwen replies in Norwegian (bokmål), voices: Piper talesyntese, Chatterbox multilingual.
+Default English voices: Kokoro (af_sky), Chatterbox.
+Voice-mode rules for Qwen: ~/qwen4-hetzner/tts-test/voice-prompt.txt (edit freely).
+"""
+import json, os, shlex, subprocess, sys, time
+from pathlib import Path
+
+DIR = Path.home() / "qwen4-hetzner" / "tts-test"
+LAST = DIR / "last"
+KEY = Path.home() / ".ssh" / "qwen4_hetzner"
+KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
+MODEL = "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M"
+ENGINES = {"en": [("kokoro", "/opt/tts"), ("chatterbox", "/opt/tts-cb")],
+           "no": [("piper", "/opt/tts"), ("chatterbox", "/opt/tts-cb")]}
+REL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
+SETUP = f"""
+touch /root/tts-running
+( set -eo pipefail
+  export DEBIAN_FRONTEND=noninteractive HOME=/root
+  apt-get update -qq && apt-get install -y -qq python3-venv bzip2
+  python3 -m venv /opt/tts && /opt/tts/bin/pip install -q 'sherpa-onnx<2' numpy
+  mkdir -p /opt/tts/models && cd /opt/tts/models
+  curl -fsSL {REL}/kokoro-multi-lang-v1_0.tar.bz2 | tar xj
+  curl -fsSL {REL}/vits-piper-no_NO-talesyntese-medium.tar.bz2 | tar xj
+  python3 -m venv /opt/tts-cb
+  /opt/tts-cb/bin/pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+  /opt/tts-cb/bin/pip install -q chatterbox-tts 'setuptools<81'
+  /opt/tts-cb/bin/python -c "from chatterbox.tts import ChatterboxTTS as A; from chatterbox.mtl_tts import ChatterboxMultilingualTTS as B; A.from_pretrained(device='cpu'); B.from_pretrained(device='cpu')"
+) > /root/tts-setup.log 2>&1 && touch /opt/tts/ready || touch /root/tts-failed
+rm -f /root/tts-running
+"""
+SSHOPTS = ["-i", str(KEY), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+           "-o", f"UserKnownHostsFile={KNOWN}"]
+
+
+def ip():
+    if os.environ.get("QWEN_IP"):
+        return os.environ["QWEN_IP"]
+    r = subprocess.run(["hcloud", "server", "ip", "qwen4"], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit("The Qwen server isn't running. Start it with: qwen-session start personal")
+    return r.stdout.strip()
+
+
+def ssh(host, cmd, **kw):
+    return subprocess.run(["ssh", *SSHOPTS, f"root@{host}", cmd], **kw)
+
+
+def state(host):
+    return ssh(host, "test -f /opt/tts/ready && echo ready || (test -f /root/tts-failed && echo failed) "
+                     "|| (test -f /root/tts-running && echo running) || echo none",
+               capture_output=True, text=True).stdout.strip()
+
+
+def setup(host, quiet=False):
+    st = state(host)
+    if st == "failed":
+        sys.exit("Voice setup failed on the server; see /root/tts-setup.log there.")
+    if st == "none":
+        ssh(host, f"nohup bash -c {shlex.quote(SETUP)} </dev/null >/dev/null 2>&1 &"); st = "running"
+    if not quiet:
+        print("Voices are installed." if st == "ready" else
+              "Installing the voices on the server in the background (~10 min). ask/say wait for it.")
+    return st
+
+
+def wait_ready(host):
+    if setup(host, quiet=True) == "ready":
+        return
+    print("Waiting for the voices to finish installing on the server", end="", flush=True)
+    while setup(host, quiet=True) != "ready":
+        print(".", end="", flush=True); time.sleep(15)
+    print()
+
+
+def ask_qwen(host, message, lang):
+    system = (DIR / "voice-prompt.txt").read_text().strip()
+    system += "\nReply in Norwegian (bokmål)." if lang == "no" else "\nReply in English."
+    body = json.dumps({"model": MODEL, "stream": False, "think": False,
+                       "messages": [{"role": "system", "content": system}, {"role": "user", "content": message}]})
+    t = time.time()
+    r = ssh(host, "curl -s http://127.0.0.1:11434/api/chat -d @-", input=body, capture_output=True, text=True)
+    try:
+        reply = json.loads(r.stdout)["message"]["content"].strip()
+    except Exception:
+        sys.exit(f"Qwen didn't answer: {r.stdout[:300]} {r.stderr[:300]}")
+    print(f"\nQwen ({time.time() - t:.0f} s, {len(message.split())} words in -> {len(reply.split())} words out):\n{reply}\n")
+    return reply
+
+
+def say(host, text, lang):
+    wait_ready(host)
+    LAST.mkdir(parents=True, exist_ok=True); os.chmod(DIR, 0o700)
+    for f in LAST.glob("*"):
+        f.unlink()
+    code = (DIR / "tts.py").read_text()
+    ssh(host, "rm -rf /root/tts-out && mkdir -m 700 /root/tts-out")
+    results = []
+    for engine, venv in ENGINES[lang]:
+        print(f"  {engine}: synthesizing...", end="", flush=True)
+        script = f"cat > /root/tts.py <<'PYEOF'\n{code}\nPYEOF\n"
+        cmd = (f"{script}printf %s {shlex.quote(text)} | HOME=/root {venv}/bin/python /root/tts.py "
+               f"{engine} {lang} /root/tts-out {venv}/models 2>/root/tts-{engine}.err | tail -1")
+        r = ssh(host, cmd, capture_output=True, text=True)
+        try:
+            d = json.loads(r.stdout)
+        except Exception:
+            print(f" failed (see /root/tts-{engine}.err on the server)"); continue
+        print(f" {d['audio_secs']} s of speech in {d['synth_secs']} s")
+        subprocess.run(["scp", "-q", *SSHOPTS, f"root@{host}:{d['wav']}", str(LAST / f"{engine}.wav")], check=True)
+        results.append(d)
+    ssh(host, "rm -rf /root/tts-out")
+    (LAST / "info.json").write_text(json.dumps({"lang": lang, "text": text, "results": results}, ensure_ascii=False))
+    play()
+
+
+def play():
+    info = json.loads((LAST / "info.json").read_text())
+    for d in info["results"]:
+        input(f"\nEnter to play {d['engine']} ")
+        subprocess.run(["pw-play", str(LAST / f"{d['engine']}.wav")])
+
+
+def voices(filt=""):
+    clips = sorted((DIR / "voices").glob("*.wav"))
+    clips = [c for c in clips if filt in c.stem]
+    print("Enter = play next, r = repeat, q = quit.  af/am = American woman/man, bf/bm = British woman/man")
+    i = 0
+    while i < len(clips):
+        c = clips[i]
+        k = input(f"\n[{i+1}/{len(clips)}] {c.stem} ").strip().lower()
+        if k == "q":
+            break
+        if k == "r" and i:
+            i -= 1; c = clips[i]
+        subprocess.run(["pw-play", str(c)])
+        i += 1
+
+
+def main():
+    a = sys.argv[1:]
+    cmd = a.pop(0) if a else ""
+    lang = "en"
+    if "--no" in a:
+        a.remove("--no"); lang = "no"
+    text = " ".join(a).strip()
+    if cmd == "setup":
+        setup(ip())
+    elif cmd in ("ask", "say") and text:
+        host = ip()
+        if cmd == "ask":
+            text = ask_qwen(host, text, lang)
+        say(host, text, lang)
+    elif cmd == "replay":
+        play()
+    elif cmd == "voices":
+        voices(text)
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

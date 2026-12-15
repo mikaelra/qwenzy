@@ -1,0 +1,16 @@
+# Only code goes in. Chats (~/qwen-chats), keys (~/.config/qwen-web), recordings, results and logs never do.
+/*
+!/.gitignore
+!/README.md
+!/cloud-init.yaml
+!/bin/
+!/web/
+!/stt-test/
+/stt-test/*
+!/stt-test/transcribe.py
+!/tts-test/
+/tts-test/*
+!/tts-test/tts.py
+!/tts-test/voice-prompt.txt
+__pycache__/
+*.pyc

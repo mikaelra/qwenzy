@@ -1,0 +1,6 @@
+[Unit]
+Description=End the Qwen session: lock the chat disk and delete this server
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/qwen-web/app/end.sh

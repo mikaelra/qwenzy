@@ -1,0 +1,19 @@
+[Unit]
+Description=Qwen web (phone chat with voice)
+After=network.target ollama.service
+
+[Service]
+User=qwenweb
+Group=qwenweb
+WorkingDirectory=/opt/qwen-web/app
+Environment=HF_HUB_OFFLINE=1
+ExecStart=/opt/qwen-web/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8080 --no-access-log
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/qwen-web
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

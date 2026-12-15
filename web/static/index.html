@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#111214">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex">
+<title>Qwen</title>
+<style>
+  :root { --bg:#111214; --panel:#1b1d21; --line:#2a2d33; --text:#e8e6e3; --dim:#8b8f97; --me:#2b3a4f; --accent:#d9a441; --red:#d9534f; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font:16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display:flex; flex-direction:column; height:100dvh; }
+  header { display:flex; gap:8px; align-items:center; padding:10px 12px; padding-top:max(10px, env(safe-area-inset-top));
+    background:var(--panel); border-bottom:1px solid var(--line); }
+  select, button, textarea { font:inherit; color:var(--text); }
+  select { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:6px 8px; min-width:0; flex:1; }
+  .pill { background:var(--bg); border:1px solid var(--line); border-radius:999px; padding:6px 11px; cursor:pointer; white-space:nowrap; }
+  .pill.on { border-color:var(--accent); color:var(--accent); }
+  #status { font-size:12px; color:var(--dim); padding:4px 12px; background:var(--panel); border-bottom:1px solid var(--line); }
+  #status:empty { display:none; }
+  main { flex:1; overflow-y:auto; padding:14px 12px 20px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:88%; padding:9px 12px; border-radius:14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .user { align-self:flex-end; background:var(--me); border-bottom-right-radius:4px; }
+  .assistant { align-self:flex-start; background:var(--panel); border:1px solid var(--line); border-bottom-left-radius:4px; }
+  .meta { align-self:center; font-size:12px; color:var(--dim); }
+  footer { display:flex; gap:8px; align-items:flex-end; padding:10px 12px; padding-bottom:max(10px, env(safe-area-inset-bottom));
+    background:var(--panel); border-top:1px solid var(--line); }
+  textarea { flex:1; resize:none; background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:10px 12px;
+    max-height:35dvh; min-height:44px; }
+  #send { background:var(--bg); border:1px solid var(--line); border-radius:12px; height:44px; padding:0 14px; }
+  #mic { width:64px; height:64px; border-radius:50%; border:none; background:var(--accent); color:#111; flex:none;
+    display:grid; place-items:center; cursor:pointer; touch-action:manipulation; }
+  #mic svg { width:30px; height:30px; }
+  #mic.listen { background:#3f8f5a; color:#fff; }
+  #mic.listen.heard { background:var(--red); animation:pulse 1.2s ease-in-out infinite; }
+  #mic.rec { background:var(--red); color:#fff; animation:pulse 1.2s ease-in-out infinite; }
+  #mic.busy { background:var(--line); color:var(--dim); }
+  #mic.talk { background:var(--text); }
+  #end { border-color:#5a2b2b; color:#e08a87; }
+  @keyframes pulse { 50% { transform:scale(1.08); } }
+  #gate { margin:auto; max-width:320px; text-align:center; color:var(--dim); }
+  label.opt { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--dim); white-space:nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <select id="chat" aria-label="Chat"></select>
+  <button class="pill" id="lang" title="Reply language">EN</button>
+  <button class="pill on" id="speak" title="Read replies aloud">Voice on</button>
+  <button class="pill" id="end" title="End the session: delete the server, stop billing">End</button>
+</header>
+<div id="status"></div>
+<main id="log"><div id="gate">Loading…</div></main>
+<footer>
+  <div style="flex:1; display:flex; flex-direction:column; gap:6px; min-width:0">
+    <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center">
+      <label class="opt"><input type="checkbox" id="hands"> Hands-free talk</label>
+      <label class="opt" id="pauseWrap">reply after <select id="pause" style="flex:none; padding:2px 4px; min-width:0">
+        <option value="1">1 s</option><option value="1.5">1.5 s</option><option value="2.5">2.5 s</option><option value="4">4 s</option>
+      </select> quiet</label>
+      <label class="opt" id="autoWrap"><input type="checkbox" id="auto" checked> Send speech right away</label>
+    </div>
+    <div style="display:flex; gap:8px; align-items:flex-end">
+      <textarea id="text" rows="1" placeholder="Type, or tap the mic"></textarea>
+      <button id="send">Send</button>
+    </div>
+  </div>
+  <button id="mic" aria-label="Talk"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+const log = $("log"), statusEl = $("status"), textEl = $("text"), mic = $("mic"), chatSel = $("chat");
+const store = { get: (k, d) => localStorage.getItem("qw." + k) ?? d, set: (k, v) => localStorage.setItem("qw." + k, v) };
+let lang = store.get("lang", "en"), speak = store.get("speak", "1") === "1";
+let current = "", shown = -1, sending = false, voiceState = "", rec = null, info = {}, ended = false;
+$("auto").checked = store.get("auto", "1") === "1";
+
+function setStatus(t) { statusEl.textContent = t || ""; }
+function paintToggles() {
+  $("lang").textContent = lang === "no" ? "NO" : "EN";
+  $("speak").textContent = speak ? "Voice on" : "Voice off";
+  $("speak").classList.toggle("on", speak);
+}
+paintToggles();
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { credentials: "same-origin", ...opts });
+  if (r.status === 401 && path !== "/api/login") { gate("This page needs the link from your PC.<br><br>Run <b>qwen-session web</b> there and scan the QR code."); throw new Error("401"); }
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
+  return r;
+}
+function gate(html) { log.innerHTML = `<div id="gate">${html}</div>`; shown = -1; }
+
+function bubble(role, text) {
+  const d = document.createElement("div");
+  d.className = "msg " + role; d.textContent = text; log.appendChild(d); return d;
+}
+function stripInstr(t) { return t.replace(/\n\n\[Instructions from the app, not written by the user:[\s\S]*\]$/, ""); }
+function atBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
+function toBottom() { log.scrollTop = log.scrollHeight; }
+
+async function loadChats() {
+  const d = await (await api("/api/chats")).json();
+  const want = current || d.current || store.get("chat", "") || (d.chats[0] && d.chats[0].name) || "default";
+  chatSel.innerHTML = "";
+  const names = d.chats.map(c => c.name);
+  if (!names.includes(want)) names.unshift(want);
+  for (const n of names) { const o = document.createElement("option"); o.value = o.textContent = n; chatSel.appendChild(o); }
+  chatSel.value = want;
+  if (want !== current) { current = want; shown = -1; }
+  store.set("chat", current);
+}
+
+async function loadChat(force) {
+  if (sending || !current) return;
+  const d = await (await api("/api/chat/" + encodeURIComponent(current))).json();
+  if (!force && d.messages.length === shown) return;
+  const stick = atBottom() || shown === -1;
+  log.innerHTML = "";
+  if (!d.messages.length) log.appendChild(Object.assign(document.createElement("div"), { className: "meta", textContent: `New chat “${current}”` }));
+  for (const m of d.messages) bubble(m.role, m.role === "user" ? stripInstr(m.content) : m.content);
+  shown = d.messages.length;
+  if (stick) toBottom();
+}
+
+async function pollStatus() {
+  if (ended) return;
+  try {
+    const d = info = await (await api("/api/status")).json();
+    voiceState = d.voice;
+    if (d.ending) return showEnded();
+    const parts = [];
+    if (!d.qwen) parts.push("Qwen is still downloading on the server (about 10 min after start).");
+    if (d.voice === "error") parts.push("Voice failed to load: " + d.error);
+    else if (d.voice === "loading") parts.push("Voice: loading…");
+    else if (d.voice !== "ready") parts.push("Voice: still installing" + (d.qwen ? " (typing works already)." : "."));
+    setStatus(parts.join(" "));
+    if (!d.qwen || (d.voice !== "ready" && d.voice !== "error")) setTimeout(pollStatus, 5000);
+  } catch (e) { if (e.message !== "401") setTimeout(pollStatus, 5000); }
+}
+function runtime() {
+  if (!info.created) return null;
+  const ms = Date.now() - Date.parse(info.created), h = Math.max(1, Math.ceil(ms / 3600000));
+  return { text: `${Math.floor(ms / 3600000)}h ${String(Math.floor(ms / 60000) % 60).padStart(2, "0")}m`, hours: h, eur: (h * info.price_hourly).toFixed(2) };
+}
+function showEnded() {
+  ended = true; stopAudio();
+  gate("Session ended. The server is being deleted and billing stops.<br><br>Your chats are saved, locked on your chat disk. They come back to your PC the next time you run <b>qwen-session start</b>.");
+  document.querySelector("footer").style.display = "none"; $("end").disabled = true; setStatus("");
+}
+$("end").onclick = async () => {
+  try { info = await (await api("/api/status")).json(); } catch { }
+  const rt = runtime();
+  const msg = "End the session now?\n\nThe server is deleted and billing stops. Your chats are saved." +
+    (rt ? `\n\nRan ${rt.text}, billed ${rt.hours} h ≈ €${rt.eur}.` : "") + (sending ? "\n\nQwen is still answering; that reply may be cut off." : "");
+  if (!confirm(msg)) return;
+  try { await api("/api/end", { method: "POST" }); showEnded(); } catch (e) { if (e.message !== "401") setStatus("Couldn't end: " + e.message); }
+};
+
+// ---------- audio out ----------
+let actx = null, playQ = [], playing = null, playChain = Promise.resolve();
+function unlockAudio() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === "suspended") actx.resume();
+}
+function stopAudio() {
+  playQ = []; if (playing) { try { playing.stop(); } catch {} playing = null; }
+  playChain = Promise.resolve(); mic.classList.remove("talk");
+}
+function enqueueAudio(id) {
+  const fetched = api("/api/audio/" + id).then(r => r.arrayBuffer()).then(b => actx.decodeAudioData(b));
+  const token = playQ; playQ.push(id);
+  playChain = playChain.then(() => fetched).then(buf => new Promise(res => {
+    if (token !== playQ) return res();          // stopped meanwhile
+    const src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination);
+    src.onended = () => { if (playing === src) playing = null; if (!playing) mic.classList.remove("talk"); res(); };
+    playing = src; mic.classList.add("talk"); src.start();
+  })).catch(e => { setStatus("Could not play voice: " + e.message); });
+}
+
+// ---------- send ----------
+async function send(text) {
+  text = text.trim(); if (!text || sending) return;
+  unlockAudio(); stopAudio();
+  sending = true; mic.classList.add("busy"); textEl.value = ""; grow();
+  bubble("user", text); const out = bubble("assistant", "…"); toBottom();
+  let got = "", saved = false;
+  try {
+    const r = await api(`/api/chat/${encodeURIComponent(current)}/send`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, lang, speak }) });
+    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i; while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line) continue;
+        const ev = JSON.parse(line);
+        if (ev.type === "text") { const stick = atBottom(); got += ev.delta; out.textContent = got; if (stick) toBottom(); }
+        else if (ev.type === "audio") enqueueAudio(ev.id);
+        else if (ev.type === "saved") saved = ev.ok;
+        else if (ev.type === "error") setStatus(ev.msg);
+      }
+    }
+    if (!got) out.textContent = "(no reply)";
+  } catch (e) {
+    if (e.message !== "401") { out.textContent = got || "(failed: " + e.message + ")"; setStatus("Send failed: " + e.message); }
+  } finally {
+    sending = false; mic.classList.remove("busy");
+    if (saved) shown += 2;
+  }
+}
+
+// ---------- mic ----------
+function pickType() {
+  for (const t of ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"])
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return t;
+  return "";
+}
+async function startRec() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const type = pickType(), chunks = [];
+  const mr = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+  mr.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());       // free the mic so a Bluetooth headset goes back to good sound
+    mic.classList.remove("rec");
+    const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
+    if (blob.size < 2000) { setStatus("Didn't catch anything."); return; }
+    mic.classList.add("busy"); setStatus("Listening back…");
+    try {
+      const d = await (await api("/api/stt?lang=" + lang, { method: "POST", headers: { "Content-Type": blob.type }, body: blob })).json();
+      setStatus("");
+      if (!d.text) { setStatus("Didn't catch anything."); return; }
+      if ($("auto").checked) { mic.classList.remove("busy"); await send(d.text); }
+      else { textEl.value = (textEl.value ? textEl.value + " " : "") + d.text; grow(); textEl.focus(); }
+    } catch (e) { if (e.message !== "401") setStatus("Speech recognition failed: " + e.message); }
+    finally { if (!sending) mic.classList.remove("busy"); }
+  };
+  mr.start(); rec = mr; mic.classList.add("rec");
+}
+// ---------- hands-free talk: listen, notice when you stop, answer, listen again ----------
+let talk = false, talkStream = null, levelNode = null, wakeLock = null, onLevel = null, talkRec = null;
+const hands = $("hands"), pauseSel = $("pause");
+hands.checked = store.get("hands", "0") === "1"; pauseSel.value = store.get("pause", "1.5");
+function paintHands() { $("pauseWrap").style.display = hands.checked ? "" : "none"; $("autoWrap").style.display = hands.checked ? "none" : ""; }
+paintHands();
+function beep(freq, ms = 90, vol = 0.08) {
+  if (!actx) return;
+  const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+  o.frequency.value = freq; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
+  o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + ms / 1000 + 0.02);
+}
+async function keepAwake() {
+  try { if (talk && "wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.onrelease = () => { wakeLock = null; }; } } catch {}
+}
+// The loudness check runs inside the audio engine (an AudioWorklet), which keeps running with the screen off;
+// page timers would be slowed to a crawl there. It reports the level every 50 ms.
+const LEVEL_WORKLET = `class Level extends AudioWorkletProcessor {
+  constructor() { super(); this.s = 0; this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) this.s += ch[i] * ch[i];
+      this.n += ch.length;
+      if (this.n >= sampleRate * 0.05) { this.port.postMessage(10 * Math.log10(this.s / this.n + 1e-12)); this.s = 0; this.n = 0; }
+    }
+    return true;
+  }
+}
+registerProcessor("level", Level);`;
+let workletLoaded = false;
+
+// iPhone: Safari freezes a page when the screen locks unless it is playing media, like a music player.
+// While hands-free is on we play silence in a loop so iOS keeps the page (and its microphone) running.
+let keepAliveEl = null;
+function silentWavUrl() {
+  const rate = 8000, n = rate, b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
+  return URL.createObjectURL(new Blob([b], { type: "audio/wav" }));
+}
+function keepAliveOn() {
+  if (!keepAliveEl) {
+    keepAliveEl = document.createElement("audio");
+    keepAliveEl.src = silentWavUrl(); keepAliveEl.loop = true; keepAliveEl.setAttribute("playsinline", "");
+    document.body.appendChild(keepAliveEl);
+  }
+  keepAliveEl.play().catch(() => {});
+  if ("mediaSession" in navigator) {
+    try { navigator.mediaSession.metadata = new MediaMetadata({ title: "Qwen — hands-free", artist: "listening" }); } catch {}
+  }
+}
+function keepAliveOff() { if (keepAliveEl) keepAliveEl.pause(); }
+async function talkOn() {
+  unlockAudio(); stopAudio();
+  talkStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  talkStream.getAudioTracks()[0].onended = () => { if (talk) { talkOff(); setStatus("Hands-free stopped: the phone took the microphone away (screen locked or another app)."); } };
+  if (!workletLoaded) {
+    await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([LEVEL_WORKLET], { type: "application/javascript" })));
+    workletLoaded = true;
+  }
+  levelNode = new AudioWorkletNode(actx, "level");
+  const silent = actx.createGain(); silent.gain.value = 0;              // keeps the node running, makes no sound
+  actx.createMediaStreamSource(talkStream).connect(levelNode); levelNode.connect(silent); silent.connect(actx.destination);
+  levelNode.port.onmessage = e => { if (onLevel) onLevel(e.data); };
+  talk = true; keepAwake(); keepAliveOn(); setStatus("Hands-free on. Talk whenever you like; tap the mic to stop.");
+  listen(true);
+}
+function talkOff() {
+  talk = false; onLevel = null; keepAliveOff();
+  if (talkRec && talkRec.state === "recording") { talkRec.onstop = null; talkRec.stop(); }
+  talkRec = null;
+  if (talkStream) talkStream.getTracks().forEach(t => t.stop());
+  talkStream = null;
+  if (levelNode) { levelNode.port.onmessage = null; levelNode.disconnect(); levelNode = null; }
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  mic.classList.remove("listen", "heard", "busy");
+}
+function listen(cue) {
+  if (!talk) return;
+  if (cue) beep(880);
+  mic.classList.remove("busy", "heard"); mic.classList.add("listen");
+  const type = pickType(), chunks = [];
+  const mr = new MediaRecorder(talkStream, type ? { mimeType: type } : undefined);  // records all along, so the first word isn't cut
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+  talkRec = mr; mr.start(250);
+  let floor = null, speechMs = 0, quietMs = 0, heard = false, t0 = Date.now(), heardAt = 0;
+  onLevel = db => {
+    if (!talk) return;
+    if (floor === null) floor = db;
+    const thr = Math.max(floor + 12, -58);
+    if (db > thr) { speechMs += 50; quietMs = 0; if (!heard && speechMs >= 250) { heard = true; heardAt = Date.now(); mic.classList.add("heard"); } }
+    else {
+      floor = floor * 0.97 + db * 0.03;                    // follow the room's background noise
+      if (heard) quietMs += 50; else speechMs = Math.max(0, speechMs - 50);
+    }
+    const pauseMs = parseFloat(pauseSel.value) * 1000;
+    if (heard && (quietMs >= pauseMs || Date.now() - heardAt > 180000)) finish(mr, chunks, type);
+    else if (!heard && Date.now() - t0 > 30000) { onLevel = null; mr.onstop = null; mr.stop(); listen(false); }   // nothing said: start a fresh recording
+  };
+}
+function finish(mr, chunks, type) {
+  onLevel = null;
+  mr.onstop = async () => {
+    if (!talk) return;
+    beep(520, 70); mic.classList.remove("listen", "heard"); mic.classList.add("busy"); setStatus("Listening back…");
+    const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
+    try {
+      const d = await (await api("/api/stt?lang=" + lang, { method: "POST", headers: { "Content-Type": blob.type }, body: blob })).json();
+      setStatus("");
+      if (d.text && talk) {
+        await send(d.text);
+        await playChain;                                    // let Qwen finish talking before listening again
+      }
+    } catch (e) { if (e.message !== "401") setStatus("Speech recognition failed: " + e.message); }
+    if (talk) listen(true);
+  };
+  mr.stop();
+}
+hands.onchange = () => { store.set("hands", hands.checked ? "1" : "0"); paintHands(); if (!hands.checked && talk) talkOff(); };
+pauseSel.onchange = () => store.set("pause", pauseSel.value);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) keepAwake(); });
+
+mic.onclick = async () => {
+  unlockAudio();
+  if (talk) { talkOff(); stopAudio(); setStatus("Hands-free off."); return; }
+  if (hands.checked) {
+    if (voiceState !== "ready") { setStatus("Voice isn't ready yet on the server; typing works."); return; }
+    if (sending) return;
+    try { await talkOn(); } catch (e) { talkOff(); setStatus("Microphone: " + e.message); }
+    return;
+  }
+  if (rec && rec.state === "recording") { rec.stop(); rec = null; return; }
+  if (sending || mic.classList.contains("busy")) return;
+  stopAudio();
+  if (voiceState !== "ready") { setStatus("Voice isn't ready yet on the server; typing works."); return; }
+  try { await startRec(); } catch (e) { setStatus("Microphone: " + e.message); }
+};
+
+// ---------- wiring ----------
+function grow() { textEl.style.height = "auto"; textEl.style.height = textEl.scrollHeight + "px"; }
+textEl.addEventListener("input", grow);
+textEl.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !matchMedia("(pointer:coarse)").matches) { e.preventDefault(); send(textEl.value); } });
+$("send").onclick = () => send(textEl.value);
+$("lang").onclick = () => { lang = lang === "en" ? "no" : "en"; store.set("lang", lang); paintToggles(); };
+$("speak").onclick = () => { speak = !speak; store.set("speak", speak ? "1" : "0"); if (!speak) stopAudio(); paintToggles(); };
+$("auto").onchange = e => store.set("auto", e.target.checked ? "1" : "0");
+chatSel.onchange = () => { current = chatSel.value; store.set("chat", current); shown = -1; loadChat(true); };
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden && shown >= 0) loadChat(false).catch(() => {}); }, 10000);
+
+async function refresh() { try { await loadChats(); await loadChat(false); } catch (e) { if (e.message !== "401") setStatus(e.message); } }
+
+(async () => {
+  const k = new URLSearchParams(location.hash.slice(1)).get("k");
+  if (k) {
+    history.replaceState(null, "", location.pathname);
+    try { await api("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ k }) }); }
+    catch (e) {
+      gate(e.message === "used"
+        ? "That link was already used by another device, so it no longer works. Only the first device that opens it gets in.<br><br>To move to this device, run <b>qwen-web link --new</b> on your PC (the old device is then logged out)."
+        : "That link didn't work. Run <b>qwen-session web</b> on your PC for a fresh one.");
+      return;
+    }
+  }
+  try { await loadChats(); current = current || chatSel.value; await loadChat(true); pollStatus(); }
+  catch (e) { if (e.message !== "401") gate("Couldn't reach the server: " + e.message); }
+})();
+</script>
+</body>
+</html>

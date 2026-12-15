@@ -1,0 +1,25 @@
+#cloud-config
+users:
+  - name: qwen
+    shell: /usr/local/bin/qwen-chat
+    ssh_authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ6cEef0buHlpE9z3/8qqCVc+1wJnEfkf451HEhgyb53 qwen4-hetzner"]
+write_files:
+  - path: /usr/local/bin/qwen-chat
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      MODEL=$(cat /etc/qwen-model)
+      if [ "$1" = "-c" ]; then exec ollama run --think=false "$MODEL" "$2"; fi
+      exec ollama run --think=false "$MODEL"
+  - path: /etc/qwen-model
+    content: "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M"
+runcmd:
+  - mark(){ echo "$1 $(date -u +%FT%T.%3NZ)" >> /root/marks; }; mark boot_runcmd
+  - echo /usr/local/bin/qwen-chat >> /etc/shells
+  - ufw allow OpenSSH && ufw --force enable
+  - echo "ollama_install_start $(date -u +%FT%T.%3NZ)" >> /root/marks
+  - export HOME=/root; curl -fsSL https://ollama.com/install.sh | sh
+  - mkdir -p /etc/systemd/system/ollama.service.d; printf "[Service]\nEnvironment=OLLAMA_KEEP_ALIVE=-1\nEnvironment=OLLAMA_CONTEXT_LENGTH=32768\n" > /etc/systemd/system/ollama.service.d/keep.conf
+  - systemctl daemon-reload; systemctl enable --now ollama; sleep 3
+  - echo "ollama_installed $(date -u +%FT%T.%3NZ)" >> /root/marks
+  - export HOME=/root; ollama pull hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M > /root/pull.log 2>&1; echo "model_pulled_rc=$? $(date -u +%FT%T.%3NZ)" >> /root/marks

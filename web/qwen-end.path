@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for the phone asking to end the Qwen session
+
+[Path]
+PathExists=/var/lib/qwen-web/end-request
+
+[Install]
+WantedBy=multi-user.target

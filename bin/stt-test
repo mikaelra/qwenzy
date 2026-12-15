@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Compare speech-to-text models on your own voice. Audio goes only to your Qwen server.
+
+  stt-test record     record clips here on the laptop (Enter = start/stop, q = done)
+  stt-test setup      install the models on the running Qwen server (~5 min, in the background)
+  stt-test run        transcribe all clips with Whisper large-v3, large-v3-turbo and Parakeet; show side by side
+  stt-test run --no   Norwegian: Whisper large-v3, large-v3-turbo and NB-Whisper Large (trained on dialects)
+  stt-test clear      delete the recorded clips
+
+Clips: ~/qwen4-hetzner/stt-test/clips/   Results: ~/qwen4-hetzner/stt-test/results-*.txt
+Optional: names/jargon in ~/qwen4-hetzner/stt-test/vocab.txt are given to Whisper as a hint.
+"""
+import json, os, shlex, signal, subprocess, sys, time, wave
+from pathlib import Path
+
+DIR = Path.home() / "qwen4-hetzner" / "stt-test"
+CLIPS = DIR / "clips"
+VOCAB = DIR / "vocab.txt"
+KEY = Path.home() / ".ssh" / "qwen4_hetzner"
+KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
+PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+SETUP = f"""
+touch /root/stt-running
+( set -eo pipefail
+  export DEBIAN_FRONTEND=noninteractive HOME=/root
+  apt-get update -qq && apt-get install -y -qq python3-venv bzip2
+  python3 -m venv /opt/stt
+  /opt/stt/bin/pip install -q faster-whisper sherpa-onnx numpy
+  mkdir -p /opt/stt/models && cd /opt/stt/models
+  curl -fsSL https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{PARAKEET}.tar.bz2 | tar xj
+  /opt/stt/bin/python -c "from faster_whisper import download_model as d; d('large-v3'); d('large-v3-turbo')"
+) > /root/stt-setup.log 2>&1 && touch /opt/stt/ready || touch /root/stt-failed
+rm -f /root/stt-running
+"""
+
+
+def ip():
+    if os.environ.get("QWEN_IP"):
+        return os.environ["QWEN_IP"]
+    r = subprocess.run(["hcloud", "server", "ip", "qwen4"], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit("The Qwen server isn't running. Start it with: qwen-session start personal")
+    return r.stdout.strip()
+
+
+SSHOPTS = ["-i", str(KEY), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+           "-o", f"UserKnownHostsFile={KNOWN}"]
+
+
+def ssh(host, cmd, **kw):
+    return subprocess.run(["ssh", *SSHOPTS, f"root@{host}", cmd], **kw)
+
+
+def record():
+    CLIPS.mkdir(parents=True, exist_ok=True); os.chmod(DIR, 0o700); os.chmod(CLIPS, 0o700)
+    n = len(list(CLIPS.glob("*.wav")))
+    print(f"{n} clip(s) already recorded. Talk the way you'd talk to Qwen, names and jargon included.")
+    while True:
+        n += 1
+        if input(f"\nClip {n}: Enter to start recording, q + Enter to finish > ").strip().lower() == "q":
+            break
+        path = CLIPS / f"{n:02d}.wav"
+        p = subprocess.Popen(["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16", str(path)])
+        input("  recording... Enter to stop ")
+        p.send_signal(signal.SIGINT); p.wait()
+        with wave.open(str(path)) as w:
+            secs = w.getnframes() / w.getframerate()
+        os.chmod(path, 0o600)
+        print(f"  saved {path.name} ({secs:.1f} s)")
+    print(f"\n{len(list(CLIPS.glob('*.wav')))} clip(s) ready. Next: stt-test run")
+
+
+def setup(host, quiet=False):
+    st = ssh(host, "test -f /opt/stt/ready && echo ready || (test -f /root/stt-failed && echo failed) "
+                   "|| (test -f /root/stt-running && echo running) || echo none",
+             capture_output=True, text=True).stdout.strip()
+    if st == "failed":
+        sys.exit("Model setup failed on the server; see /root/stt-setup.log there.")
+    if st == "none":
+        ssh(host, f"nohup bash -c {shlex.quote(SETUP)} </dev/null >/dev/null 2>&1 &")
+        st = "running"
+    if not quiet:
+        print("Models are installed." if st == "ready" else
+              "Installing the models on the server in the background (~5 min). 'stt-test run' waits for it.")
+    return st
+
+
+NB = "/opt/stt/nb-whisper-large/ct2"
+
+
+def ensure_nb(host):
+    """NB-Whisper Large (National Library of Norway, trained on Norwegian dialects), ~6 GB, fetched on first --no run."""
+    if ssh(host, f"test -f {NB}/model.bin -a -f {NB}/tokenizer.json").returncode == 0:
+        return
+    print("Downloading NB-Whisper Large (~6 GB) on the server, ~2 min ...", flush=True)
+    r = ssh(host, "HOME=/root /opt/stt/bin/python -c \"from huggingface_hub import snapshot_download as s; "
+                  "s('NbAiLab/nb-whisper-large', allow_patterns=['ct2/*', 'tokenizer.json', 'preprocessor_config.json'], "
+                  "local_dir='/opt/stt/nb-whisper-large')\" && cd /opt/stt/nb-whisper-large && "
+                  "cp tokenizer.json preprocessor_config.json ct2/")
+    if r.returncode:
+        sys.exit(f"NB-Whisper download failed: {r.stderr.strip()[-400:]}")
+
+
+def run(lang="en"):
+    clips = sorted(CLIPS.glob("*.wav"))
+    if not clips:
+        sys.exit("No clips yet. Record some with: stt-test record")
+    host = ip()
+    if setup(host, quiet=True) != "ready":
+        print("Waiting for the models to finish installing on the server", end="", flush=True)
+        while setup(host, quiet=True) != "ready":
+            print(".", end="", flush=True); time.sleep(15)
+        print()
+    if lang == "no":
+        ensure_nb(host)
+    ssh(host, "rm -rf /root/stt-clips && mkdir -m 700 /root/stt-clips")
+    subprocess.run(["scp", "-q", *SSHOPTS, *map(str, clips), f"root@{host}:/root/stt-clips/"], check=True)
+    vocab = VOCAB.read_text().strip() if VOCAB.exists() else ""
+    print(f"Transcribing {len(clips)} clip(s) as {'Norwegian' if lang == 'no' else 'English'} with 3 models on the server"
+          f"{' (with vocab hint)' if vocab else ''}. First run loads each model, give it a few minutes.\n")
+    code = (DIR / "transcribe.py").read_text()
+    p = subprocess.Popen(["ssh", *SSHOPTS, f"root@{host}",
+                          f"HOME=/root /opt/stt/bin/python - /root/stt-clips {shlex.quote(vocab)} "
+                          + (f"large-v3,large-v3-turbo,{NB} - no" if lang == "no" else
+                             f"large-v3,large-v3-turbo /opt/stt/models/{PARAKEET} en")],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    p.stdin.write(code); p.stdin.close()
+    secs, res = {}, {}
+    for line in p.stdout:
+        d = json.loads(line)
+        if "model" not in d:
+            secs[d["clip"]] = d["seconds"]; continue
+        res.setdefault(d["clip"], []).append(d)
+        print(f"  {d['clip']}  {d['model']:22s} done in {d['secs']} s", flush=True)
+    p.wait()
+    ssh(host, "rm -rf /root/stt-clips")
+    if p.returncode:
+        sys.exit("Transcription failed on the server (output above).")
+    out = []
+    for clip in sorted(res):
+        out.append(f"\n=== {clip}  ({secs.get(clip, '?')} s of audio) ===")
+        for d in res[clip]:
+            out.append(f"  {d['model']:22s} ({d['secs']:>5} s)  {d['text']}")
+    text = "\n".join(out)
+    print(text)
+    f = DIR / f"results-{time.strftime('%Y-%m-%d-%H%M')}.txt"
+    f.write_text(text.lstrip() + "\n"); os.chmod(f, 0o600)
+    print(f"\nSaved to {f}. Clips were deleted from the server.")
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "record":
+        record()
+    elif cmd == "setup":
+        setup(ip())
+    elif cmd == "run":
+        run("no" if "--no" in sys.argv else "en")
+    elif cmd == "clear":
+        for c in CLIPS.glob("*.wav"):
+            c.unlink()
+        print("Clips deleted.")
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

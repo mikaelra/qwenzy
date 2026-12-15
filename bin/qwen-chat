@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Chat with the self-hosted Qwen 4 on Hetzner. Chats are stored locally in ~/qwen-chats/.
+
+  qwen-chat              start/continue the chat named "default"
+  qwen-chat <name>       start/continue the chat <name>
+  qwen-chat -l           list saved chats
+
+In chat:  /bye  quit (chat is already saved)   /show  print the whole chat so far
+          /think  /nothink  toggle the model's visible reasoning
+"""
+import json, os, socket, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+CHATS = Path.home() / "qwen-chats"
+KEY = Path.home() / ".ssh" / "qwen4_hetzner"
+KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
+MODEL = "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M"
+SERVER = "qwen4"          # Hetzner server name; IP is looked up with hcloud
+CTX = 32768
+
+
+def server_ip():
+    ip = os.environ.get("QWEN_IP")
+    if ip:
+        return ip
+    try:
+        return subprocess.run(["hcloud", "server", "ip", SERVER], capture_output=True,
+                              text=True, check=True).stdout.strip()
+    except Exception:
+        sys.exit("Could not find the server's IP (is the server running? set QWEN_IP=... to override)")
+
+
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+def open_tunnel(ip):
+    KNOWN.parent.mkdir(parents=True, exist_ok=True)
+    port = free_port()
+    p = subprocess.Popen(["ssh", "-N", "-i", str(KEY), "-o", "ExitOnForwardFailure=yes",
+                          "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={KNOWN}",
+                          "-o", "ServerAliveInterval=30", "-L", f"127.0.0.1:{port}:127.0.0.1:11434", f"qwen@{ip}"])
+    for _ in range(50):
+        if p.poll() is not None:
+            sys.exit(f"SSH tunnel failed. If the server was rebuilt, remove its old entry: "
+                     f"ssh-keygen -R {ip} -f {KNOWN}")
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=1); return p, port
+        except Exception:
+            time.sleep(0.3)
+    p.terminate(); sys.exit("Ollama on the server did not answer.")
+
+
+def save(path, chat):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(chat, ensure_ascii=False, indent=1))
+    os.chmod(tmp, 0o600); tmp.replace(path)
+
+
+def main():
+    CHATS.mkdir(mode=0o700, exist_ok=True); os.chmod(CHATS, 0o700)
+    args = sys.argv[1:]
+    if args and args[0] in ("-h", "--help"):
+        print(__doc__); return
+    if args and args[0] == "-l":
+        for f in sorted(CHATS.glob("*.json")):
+            c = json.loads(f.read_text())
+            print(f"{f.stem:20s} {len(c['messages']):4d} messages   last: {c.get('updated', '?')}")
+        return
+    name = args[0] if args else "default"
+    path = CHATS / f"{name}.json"
+    # if the phone page (qwen-web) is up: take in what was said on the phone, and show this chat there
+    subprocess.run(["qwen-web", "open", name], capture_output=True)
+    chat = json.loads(path.read_text()) if path.exists() else {"model": MODEL, "messages": []}
+    think = False
+
+    tunnel, port = open_tunnel(server_ip())
+    syncer = None
+    try:
+        n = len(chat["messages"])
+        print(f"Chat '{name}' ({'new' if n == 0 else f'{n} messages, continuing'}). /bye to quit, /show to view.")
+        while True:
+            try:
+                text = input("\n>>> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print(); break
+            if not text:
+                continue
+            if text == "/bye":
+                break
+            if text in ("/think", "/nothink"):
+                think = text == "/think"; print(f"thinking {'on' if think else 'off'}"); continue
+            if text == "/show":
+                for m in chat["messages"]:
+                    print(f"\n[{m['role']}]\n{m['content']}")
+                continue
+            chat["messages"].append({"role": "user", "content": text})
+            body = json.dumps({"model": MODEL, "messages": chat["messages"], "stream": True,
+                               "think": think, "options": {"num_ctx": CTX}}).encode()
+            reply, done = "", None
+            try:
+                r = urllib.request.urlopen(urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/chat", body, {"Content-Type": "application/json"}))
+                in_think = False
+                for line in r:
+                    d = json.loads(line)
+                    msg = d.get("message", {})
+                    if msg.get("thinking"):
+                        if not in_think:
+                            print("\033[2m", end=""); in_think = True
+                        print(msg["thinking"], end="", flush=True)
+                    if msg.get("content"):
+                        if in_think:
+                            print("\033[0m\n", end=""); in_think = False
+                        reply += msg["content"]; print(msg["content"], end="", flush=True)
+                    if d.get("done"):
+                        done = d
+                print("\033[0m")
+            except KeyboardInterrupt:
+                print("\n[interrupted]")
+            except Exception as e:
+                print(f"\n[error: {e}]"); chat["messages"].pop(); continue
+            chat["messages"].append({"role": "assistant", "content": reply})
+            chat["updated"] = time.strftime("%Y-%m-%d %H:%M")
+            save(path, chat)
+            if syncer:
+                syncer.wait()
+            syncer = subprocess.Popen(["qwen-web", "sync", name, "--quiet"],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if done and done.get("prompt_eval_count", 0) + done.get("eval_count", 0) > CTX * 0.9:
+                print(f"[note: this chat is near the {CTX}-token memory limit; oldest parts will be dropped]")
+    finally:
+        tunnel.terminate()
+        if syncer:
+            syncer.wait()
+
+
+if __name__ == "__main__":
+    main()
