@@ -91,7 +91,7 @@ paintToggles();
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { credentials: "same-origin", ...opts });
-  if (r.status === 401 && path !== "/api/login") { gate("This page needs the link from your PC.<br><br>Run <b>qwen-session web</b> there and scan the QR code."); throw new Error("401"); }
+  if (r.status === 401 && path !== "/api/login") { gate("This page needs the link from your PC.<br><br>Run <b>qwen-session web</b> there and scan the QR code (or, on your own PC, <b>qwen-local link</b>)."); throw new Error("401"); }
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
   return r;
 }
@@ -135,6 +135,7 @@ async function pollStatus() {
     const d = info = await (await api("/api/status")).json();
     voiceState = d.voice;
     if (d.ending) return showEnded();
+    if (d.local) $("end").style.display = "none";   // on your own PC there's no server to delete
     const parts = [];
     if (!d.qwen) parts.push("Qwen is still downloading on the server (about 10 min after start).");
     if (d.voice === "error") parts.push("Voice failed to load: " + d.error);

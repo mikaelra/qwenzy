@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "qwenzy needs Python 3.11 or newer."; exit 1; }
 command -v ssh >/dev/null && command -v ssh-keygen >/dev/null || { echo "qwenzy needs ssh and ssh-keygen (OpenSSH)."; exit 1; }
 mkdir -p ~/.local/bin
-for f in bin/qwen-session bin/qwen-chat bin/qwen-web bin/stt-test bin/tts-test; do
+for f in bin/qwen-session bin/qwen-chat bin/qwen-web bin/qwen-local bin/stt-test bin/tts-test; do
   chmod +x "$f"
   ln -sf "$PWD/$f" ~/.local/bin/"$(basename "$f")"
 done

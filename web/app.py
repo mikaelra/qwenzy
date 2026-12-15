@@ -23,7 +23,8 @@ CFG = json.loads((ETC / "config.json").read_text())
 COOKIE = "qwen_web"
 DEVICE = DATA / ".device"        # the one phone let in with the current link: {"link": sha256(token), "cookie": sha256(cookie)}
 MODEL = CFG.get("model", "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M")
-CTX = 32768                      # same as qwen-chat, so Ollama never reloads the model between them
+CTX = int(CFG.get("ctx", 32768))  # same as qwen-chat, so Ollama never reloads the model between them
+LOCAL = bool(CFG.get("local"))     # running on the user's own PC (qwen-local): there is no server to end
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 THREADS = os.cpu_count() or 4
 
@@ -226,13 +227,15 @@ def status(req: Request):
     need(req)
     return {"voice": VOICE.state, "error": VOICE.error, "stt_model": CFG.get("stt_model", "large-v3"),
             "qwen": qwen_ready(), "created": CFG.get("created", ""), "price_hourly": CFG.get("price_hourly", 0),
-            "ending": (DATA / "end-request").exists()}
+            "ending": (DATA / "end-request").exists(), "local": LOCAL}
 
 
 @app.post("/api/end")
 def end(req: Request):
     """Ask root (qwen-end.path) to lock the chat disk and delete this server. Billing stops."""
     need(req)
+    if LOCAL:
+        raise HTTPException(400, "This runs on your own PC; stop it there with: qwen-local stop")
     (DATA / "end-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
     return {"ok": True}
 

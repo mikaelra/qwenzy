@@ -53,10 +53,33 @@ PC off: the **End** button on the phone deletes the server.
 | `qwen-session status` | Show whether a server is running, for how long, and the cost so far |
 | `qwen-session stop [--force]` | Save the phone's chats, lock the disk and delete the server (`--force` skips saving if the server can't be reached) |
 | `qwen-chat [chat]` / `qwen-chat -l` | Chat in the terminal, by typing or by voice (Enter on an empty line records from the mic; `/voice`, `/en`, `/no`) / list chats |
+| `qwen-local setup` / `start [chat]` / `stop` | Run it all on your own PC instead (see below) |
 | `qwen-web link --new` | Make a new phone link; the phone using the old one is logged out |
 | `qwen-web sync <chat>` / `--all` | Sync chats between the PC and the server by hand |
 | `stt-test record` / `run [--no]` | Compare speech-to-text models on your own voice (`--no` = Norwegian, with NB-Whisper) |
 | `tts-test ask [--no] "..."` | Hear Qwen answer aloud with each voice (`--no` = Norwegian) |
+
+## Run it on your own PC instead
+
+If your PC has the memory for it, the model and the voice can run there instead, with no Hetzner and no cost per
+hour. `qwen-local` uses the same voice app as the server (speech recognition, the voices, the chat page) and the same
+chats in `~/qwen-chats`.
+
+```bash
+# install Ollama first: https://ollama.com/download   (and ffmpeg)
+qwen-local setup           # once: the voice app's packages and voice models (~1-3 GB) in ~/.local/share/qwenzy
+qwen-local start notes     # start the model and the voice app, print the page link, open the chat
+qwen-local stop            # stop the voice app and unload the model from memory
+```
+
+- **Memory:** the default model needs ~40 GB of free memory. On a smaller PC, pick a smaller model, e.g.
+  `QWENZY_MODEL=qwen3:8b qwen-local start notes`. For speech recognition, `QWENZY_STT_MODEL=small qwen-local setup`
+  is lighter than the default `large-v3`.
+- **The page** is served on `http://localhost:8765` for a browser on the same PC. Its End button is hidden: there's
+  no server to delete. Phones need HTTPS for the microphone, so using it from a phone would need a secure tunnel
+  (for example Tailscale); that isn't built.
+- **Voice in the terminal** works the same as with Hetzner (Linux with PipeWire).
+- `qwen-local status` shows what is running; `qwen-local link --new` makes a new page link.
 
 ## Costs
 
@@ -103,10 +126,17 @@ cloud-init.yaml   server boot: Ollama, then the model from the disk or from Hugg
 experiments/  measurements made while building this (boot times, speeds, voice and speech-to-text tests)
 ```
 
-## Known limits
+## What still needs a real test
 
-- **The very first start in an empty Hetzner project is the least tested path** (creating the SSH key and the disk).
-  If it fails there, the error says what Hetzner refused; please open an issue.
+These parts are built, but haven't been tried for real yet. If one fails for you, please open an issue.
+
+- **The first start in an empty Hetzner project.** Everything was built in a project that already had the SSH key
+  and the disk, so creating them hasn't run for real. The error messages for Hetzner's account limits were only
+  checked with made-up errors.
+- **`qwen-local` with a real model.** It was tested on a small PC with a stand-in for Ollama, plus the real voice
+  app, voices and a small speech model. It hasn't run with real Ollama and a real model, and not on macOS.
+
+## Known limits
 
 - **On iPhone, hands-free talk stops when the screen locks.** iOS pauses web pages; this needs a native app.
 - **The phone page uses Whisper large-v3** for speech to text. NB-Whisper Large is more accurate on Norwegian
