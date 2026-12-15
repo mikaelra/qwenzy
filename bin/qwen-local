@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Run qwenzy on your own PC instead of on Hetzner. Ollama runs the model here, and the same voice app as on the
+server (speech to text, the voices, the chat page) runs here too. Chats are the same files in ~/qwen-chats.
+
+  qwen-local setup          install the voice app here, once (Python packages and voice models, ~1-3 GB)
+  qwen-local start [chat]   start the model and the voice app, print the page link, open the chat
+  qwen-local chat [chat]    open a chat in the terminal (with voice)
+  qwen-local link [--new]   print the page link again (--new: a new link; the browser using the old one is out)
+  qwen-local status         what is running
+  qwen-local stop           stop the voice app and unload the model from memory
+
+Needs: Ollama (https://ollama.com/download), ffmpeg, Python 3.11+. Voice in the terminal also needs PipeWire (Linux).
+The page is served on http://localhost only, for a browser on this PC. Phones need HTTPS to use the microphone,
+so reaching it from a phone would need a secure tunnel; that isn't built.
+
+The default model needs ~40 GB of free memory. On a smaller PC, pick a smaller one, e.g.:
+  QWENZY_MODEL=qwen3:8b qwen-local start
+Speech recognition: QWENZY_STT_MODEL [large-v3]; small or base are lighter on a small PC (set before setup).
+"""
+import json, os, secrets, shutil, signal, subprocess, sys, tarfile, time, urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qwenzy as Q
+
+D = Q.LOCAL_DIR
+VENV, MODELS, WHISPER, ETC, DATA = D / "venv", D / "models", D / "whisper", D / "etc", D / "data"
+APP_PID, APP_LOG, OLLAMA_PID, OLLAMA_LOG = D / "app.pid", D / "app.log", D / "ollama.pid", D / "ollama.log"
+PY = VENV / "bin" / "python"
+PORT, OLLAMA = Q.LOCAL_PORT, Q.OLLAMA_LOCAL
+STT_MODEL = os.environ.get("QWENZY_STT_MODEL", "large-v3")
+REL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
+VOICES = ("kokoro-multi-lang-v1_0", "vits-piper-no_NO-talesyntese-medium")
+PACKAGES = ["fastapi", "uvicorn[standard]", "faster-whisper", "sherpa-onnx<2", "numpy"]
+VOICE_PROMPT = Q.ROOT / "tts-test" / "voice-prompt.txt"
+VOCAB = Q.ROOT / "stt-test" / "vocab.txt"
+PC_KEY = Q.WEB_CONFIG / "pc.key"
+
+
+def get(url, timeout=3):
+    return json.loads(urllib.request.urlopen(url, timeout=timeout).read())
+
+
+def post(url, body, timeout=60):
+    r = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    return urllib.request.urlopen(r, timeout=timeout)
+
+
+def write(p, text, mode=0o600):
+    p.write_text(text)
+    os.chmod(p, mode)
+
+
+def pid_alive(pidfile):
+    try:
+        pid = int(pidfile.read_text())
+        os.kill(pid, 0)
+        return pid
+    except Exception:
+        return None
+
+
+# ---------- setup ----------
+
+def pc_key():
+    if not PC_KEY.exists():
+        Q.WEB_CONFIG.mkdir(parents=True, exist_ok=True)
+        write(PC_KEY, secrets.token_urlsafe(32))
+    return PC_KEY.read_text().strip()
+
+
+def write_config():
+    import hashlib
+    ETC.mkdir(parents=True, exist_ok=True); os.chmod(ETC, 0o700)
+    stt = (D / "stt-model").read_text().strip() if (D / "stt-model").exists() else STT_MODEL   # the one setup fetched
+    cfg = {"stt_model": stt, "kokoro_sid": 10,
+           "speed": 1.0, "model": Q.MODEL, "ctx": Q.CTX, "local": True, "created": "", "price_hourly": 0, "host": "localhost"}
+    write(ETC / "config.json", json.dumps(cfg))
+    if not (ETC / "token").exists():
+        write(ETC / "token", secrets.token_urlsafe(32))
+    write(ETC / "pc-key.sha", hashlib.sha256(pc_key().encode()).hexdigest())
+    write(ETC / "voice-prompt.txt", VOICE_PROMPT.read_text() if VOICE_PROMPT.exists() else "")
+    write(ETC / "vocab.txt", VOCAB.read_text() if VOCAB.exists() else "")
+    # the app keeps its chats in DATA/chats: point that at ~/qwen-chats, so the terminal and the page share them
+    DATA.mkdir(parents=True, exist_ok=True); os.chmod(DATA, 0o700)
+    Q.CHATS.mkdir(mode=0o700, exist_ok=True)
+    link = DATA / "chats"
+    if not link.is_symlink():
+        if link.exists():
+            sys.exit(f"{link} is in the way; remove it and run setup again.")
+        link.symlink_to(Q.CHATS)
+    (DATA / "audio").mkdir(mode=0o700, exist_ok=True)
+
+
+def setup():
+    if not shutil.which("ffmpeg"):
+        sys.exit("qwen-local needs ffmpeg (speech recognition reads audio with it). Install it, e.g.:\n"
+                 "  Fedora: sudo dnf install ffmpeg-free   Ubuntu: sudo apt install ffmpeg   macOS: brew install ffmpeg")
+    if not shutil.which("ollama") and not ollama_up():
+        print("Note: Ollama isn't installed yet. Get it from https://ollama.com/download before 'qwen-local start'.")
+    D.mkdir(parents=True, exist_ok=True); os.chmod(D, 0o700)
+    if not PY.exists():
+        print("Making a Python environment for the voice app ...")
+        subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
+    print("Installing the voice app's packages (FastAPI, faster-whisper, sherpa-onnx) ...")
+    subprocess.run([str(PY), "-m", "pip", "install", "-q", "--upgrade", "pip"], check=True)
+    subprocess.run([str(PY), "-m", "pip", "install", "-q", *PACKAGES], check=True)
+    MODELS.mkdir(exist_ok=True)
+    for v in VOICES:
+        if (MODELS / v).is_dir():
+            continue
+        print(f"Downloading the voice {v} ...")
+        with urllib.request.urlopen(f"{REL}/{v}.tar.bz2", timeout=60) as r, tarfile.open(fileobj=r, mode="r|bz2") as t:
+            t.extractall(MODELS, filter="data") if sys.version_info >= (3, 12) else t.extractall(MODELS)
+    print(f"Downloading the speech recognition model (Whisper {STT_MODEL}) ...")
+    subprocess.run([str(PY), "-c", "import sys; from faster_whisper import WhisperModel; "
+                    "WhisperModel(sys.argv[1], device='cpu', compute_type='int8', download_root=sys.argv[2])",
+                    STT_MODEL, str(WHISPER)], check=True)
+    write(D / "stt-model", STT_MODEL)
+    (MODELS / "ready").touch()
+    write_config()
+    print("Ready. Start with: qwen-local start <chat-name>")
+
+
+# ---------- Ollama ----------
+
+def ollama_up():
+    try:
+        get(f"{OLLAMA}/api/version")
+        return True
+    except Exception:
+        return False
+
+
+def ensure_ollama():
+    if ollama_up():
+        return
+    if not shutil.which("ollama"):
+        sys.exit("Ollama isn't installed or running. Get it from https://ollama.com/download, then run this again.")
+    print("Starting Ollama ...")
+    with open(OLLAMA_LOG, "a") as log:
+        p = subprocess.Popen(["ollama", "serve"], stdout=log, stderr=log, start_new_session=True)
+    write(OLLAMA_PID, str(p.pid))
+    for _ in range(60):
+        if ollama_up():
+            return
+        time.sleep(0.5)
+    sys.exit(f"Ollama didn't start; see {OLLAMA_LOG}")
+
+
+def model_info():
+    for m in get(f"{OLLAMA}/api/tags").get("models", []):
+        if Q.MODEL in (m.get("name"), m.get("model")):
+            return m
+    return None
+
+
+def mem_total_gb():
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) / 1024 / 1024
+    except Exception:
+        pass
+    try:   # macOS
+        return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) / 1024 ** 3
+    except Exception:
+        return None
+
+
+def ensure_model():
+    if not model_info():
+        print(f"Downloading the model {Q.MODEL} (only the first time) ...")
+        r = post(f"{OLLAMA}/api/pull", {"model": Q.MODEL, "stream": True}, timeout=None)
+        last = ""
+        for line in r:
+            d = json.loads(line)
+            if d.get("error"):
+                sys.exit(f"Ollama couldn't download the model: {d['error']}")
+            st = d.get("status", "")
+            if d.get("total"):
+                st += f" {d.get('completed', 0) / d['total']:.0%}"
+            if st != last:
+                print(f"\r  {st:60s}", end="", flush=True); last = st
+        print()
+    m = model_info()
+    size, ram = (m or {}).get("size", 0) / 1024 ** 3, mem_total_gb()
+    if ram and size > ram * 0.8:
+        print(f"Warning: the model is {size:.0f} GB and this PC has {ram:.0f} GB of memory. It may not load, or be very "
+              f"slow. A smaller model: QWENZY_MODEL=qwen3:8b qwen-local start")
+
+
+def load_model():
+    print("Loading the model into memory ...", flush=True)
+    t = time.time()
+    try:
+        post(f"{OLLAMA}/api/generate", {"model": Q.MODEL, "prompt": "", "options": {"num_ctx": Q.CTX}}, timeout=900).read()
+    except Exception as e:
+        sys.exit(f"Ollama couldn't load the model: {e}")
+    print(f"Model loaded ({time.time() - t:.0f} s).")
+
+
+# ---------- the voice app ----------
+
+def app_up():
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{PORT}/", timeout=2)
+        return True
+    except Exception:
+        return False
+
+
+def start_app():
+    if app_up():
+        return
+    if not (MODELS / "ready").exists() or not PY.exists():
+        sys.exit("The voice app isn't installed here yet. Run: qwen-local setup")
+    write_config()
+    env = dict(os.environ, QWEN_WEB_ETC=str(ETC), QWEN_WEB_DATA=str(DATA), QWEN_WEB_MODELS=str(MODELS),
+               QWEN_WEB_WHISPER=str(WHISPER), OLLAMA_URL=OLLAMA, HF_HUB_OFFLINE="1")
+    with open(APP_LOG, "a") as log:
+        p = subprocess.Popen([str(PY), "-m", "uvicorn", "app:app", "--app-dir", str(Q.ROOT / "web"),
+                              "--host", "127.0.0.1", "--port", str(PORT)],
+                             stdout=log, stderr=log, env=env, start_new_session=True)
+    write(APP_PID, str(p.pid))
+    for _ in range(60):
+        if app_up():
+            return
+        if p.poll() is not None:
+            break
+        time.sleep(0.5)
+    sys.exit(f"The voice app didn't start; see {APP_LOG}")
+
+
+def link(new=False):
+    if new or not (ETC / "token").exists():
+        ETC.mkdir(parents=True, exist_ok=True)
+        write(ETC / "token", secrets.token_urlsafe(32))
+    url = f"http://localhost:{PORT}/#k={(ETC / 'token').read_text().strip()}"
+    print(f"Page (for a browser on this PC; only the first browser that opens it gets in):\n  {url}")
+
+
+def status():
+    print(f"Ollama:    {'running' if ollama_up() else 'not running'} ({OLLAMA})")
+    if ollama_up():
+        try:
+            ps = [m["name"] for m in get(f"{OLLAMA}/api/ps").get("models", [])]
+            print(f"In memory: {', '.join(ps) or 'nothing'}")
+        except Exception:
+            pass
+    print(f"Voice app: {'running' if app_up() else 'not running'} (http://localhost:{PORT})")
+    if app_up():
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/status", headers={"X-Qwen-PC": pc_key()})
+            print(f"Voice:     {json.loads(urllib.request.urlopen(req, timeout=3).read()).get('voice')}")
+        except Exception:
+            pass
+    print(f"Model:     {Q.MODEL}")
+
+
+def stop():
+    pid = pid_alive(APP_PID)
+    if pid:
+        os.killpg(pid, signal.SIGTERM)
+        print("Voice app stopped.")
+    APP_PID.unlink(missing_ok=True)
+    if ollama_up():
+        try:
+            post(f"{OLLAMA}/api/generate", {"model": Q.MODEL, "keep_alive": 0}).read()
+            print("Model unloaded from memory.")
+        except Exception:
+            pass
+    pid = pid_alive(OLLAMA_PID)
+    if pid:   # only an Ollama this command started; one run by the system stays
+        os.killpg(pid, signal.SIGTERM)
+        print("Ollama stopped.")
+    OLLAMA_PID.unlink(missing_ok=True)
+
+
+def chat(name):
+    os.execvpe(str(Q.ROOT / "bin" / "qwen-chat"), ["qwen-chat", name],
+               dict(os.environ, QWENZY_LOCAL="1"))
+
+
+def main():
+    a = sys.argv[1:]
+    cmd = a[0] if a else ""
+    if cmd == "setup":
+        setup()
+    elif cmd == "start":
+        name = a[1] if len(a) > 1 else "default"
+        ensure_ollama(); ensure_model(); load_model()
+        start_app()
+        link()
+        print(f"Voice: speech recognition and voices load in the background (~1 min). Stop with: qwen-local stop\n")
+        chat(name)
+    elif cmd == "chat":
+        chat(a[1] if len(a) > 1 else "default")
+    elif cmd == "link":
+        link(new="--new" in a)
+    elif cmd == "status":
+        status()
+    elif cmd == "stop":
+        stop()
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

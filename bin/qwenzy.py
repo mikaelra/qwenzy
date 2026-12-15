@@ -7,6 +7,8 @@ then the active context of the hcloud CLI if you happen to use it.
 Settings can be changed with environment variables (defaults in brackets):
   QWENZY_SERVER_TYPE [ccx43]  QWENZY_LOCATION [hel1]  QWENZY_VOLUME_GB [50]
   QWENZY_MODEL [hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M] (any Ollama model name)
+  QWENZY_CTX [32768] (tokens of a chat the model keeps)
+  QWENZY_LOCAL_DIR [~/.local/share/qwenzy]  QWENZY_LOCAL_PORT [8765]  QWENZY_OLLAMA_URL [http://127.0.0.1:11434]
   QWENZY_CHATS [~/qwen-chats]  QWENZY_SSH_KEY [~/.ssh/qwenzy, or ~/.ssh/qwen4_hetzner if that exists]
 """
 import json, os, subprocess, sys, time, urllib.error, urllib.request
@@ -19,7 +21,11 @@ CHATS = Path(os.environ.get("QWENZY_CHATS", Path.home() / "qwen-chats"))
 KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
 
 MODEL = os.environ.get("QWENZY_MODEL", "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M")
-CTX = 32768
+CTX = int(os.environ.get("QWENZY_CTX", "32768"))      # tokens the model keeps of a chat
+# running on your own PC instead of Hetzner (qwen-local)
+LOCAL_DIR = Path(os.environ.get("QWENZY_LOCAL_DIR", Path.home() / ".local" / "share" / "qwenzy"))
+LOCAL_PORT = int(os.environ.get("QWENZY_LOCAL_PORT", "8765"))
+OLLAMA_LOCAL = os.environ.get("QWENZY_OLLAMA_URL", "http://127.0.0.1:11434")
 SERVER = "qwen4"
 SERVER_TYPE = os.environ.get("QWENZY_SERVER_TYPE", "ccx43")
 LOCATION = os.environ.get("QWENZY_LOCATION", "hel1")

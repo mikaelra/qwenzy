@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qwenzy as Q
 CHATS, KEY, KNOWN, MODEL, CTX = Q.CHATS, Q.KEY, Q.KNOWN, Q.MODEL, Q.CTX
+LOCAL = os.environ.get("QWENZY_LOCAL") == "1"   # set by qwen-local: the model runs on this PC, not on Hetzner
 
 
 def server_ip():
@@ -71,8 +72,8 @@ class Voice:
     """Speech to text and text to speech run on the server (the phone page's app); the mic and the
     speaker are this PC's (PipeWire: pw-record / pw-play)."""
 
-    def __init__(self, wport):
-        self.base = f"http://127.0.0.1:{wport}"
+    def __init__(self, base):
+        self.base = base
         self.key = PC_KEY.read_text().strip() if PC_KEY.exists() else ""
         self.texts, self.wavs = queue.Queue(), queue.Queue()
         self.player, self.gen = None, 0
@@ -92,14 +93,15 @@ class Voice:
         if missing:
             return f"this PC has no {' / '.join(missing)} (voice in the terminal needs PipeWire, i.e. Linux; the phone page works anywhere)"
         if not self.key:
-            return "no PC key yet (run: qwen-web deploy)"
+            return f"no PC key yet (run: {'qwen-local setup' if LOCAL else 'qwen-web deploy'})"
         try:
             v = json.loads(self.req("/api/status", timeout=5).read()).get("voice", "?")
-            return "ready" if v == "ready" else f"server voice is {v}"
+            return "ready" if v == "ready" else f"{'the voice' if LOCAL else 'server voice'} is {v}"
         except urllib.error.HTTPError as e:
-            return "the server doesn't know this PC's key (run: qwen-web deploy)" if e.code == 401 else f"error {e.code}"
+            return (f"the voice app doesn't know this PC's key (run: {'qwen-local setup' if LOCAL else 'qwen-web deploy'})"
+                    if e.code == 401 else f"error {e.code}")
         except Exception:
-            return "phone page app not running on the server"
+            return "the voice app isn't running (run: qwen-local start)" if LOCAL else "phone page app not running on the server"
 
     def record(self, lang):
         """Record until Enter; returns the text, or None if cancelled."""
@@ -183,8 +185,10 @@ class Voice:
 class BillClock:
     """Hetzner bills every started hour from when the server was created. Warns in the last 10 minutes of each."""
 
-    def __init__(self):
+    def __init__(self, enabled=True):
         self.created, self.price, self.warned = None, 0.0, 0
+        if not enabled:   # your own PC: nothing is billed by the hour
+            return
         try:
             from datetime import datetime
             s = Q.server()
@@ -255,15 +259,25 @@ def main():
         return
     name = args[0] if args else "default"
     path = CHATS / f"{name}.json"
-    # if the phone page (qwen-web) is up: take in what was said on the phone, and show this chat there
-    subprocess.run(["qwen-web", "open", name], capture_output=True)
+    # if the phone page (qwen-web) is up: take in what was said on the phone, and show this chat there.
+    # (on your own PC the voice app reads ~/qwen-chats itself, so there's nothing to copy)
+    if not LOCAL:
+        subprocess.run(["qwen-web", "open", name], capture_output=True)
     chat = json.loads(path.read_text()) if path.exists() else {"model": MODEL, "messages": []}
     think = False
 
-    tunnel, port, wport = open_tunnel(server_ip())
+    if LOCAL:
+        tunnel, ollama, web = None, Q.OLLAMA_LOCAL, f"http://127.0.0.1:{Q.LOCAL_PORT}"
+        try:
+            urllib.request.urlopen(f"{ollama}/api/version", timeout=3)
+        except Exception:
+            sys.exit(f"Ollama isn't answering on {ollama}. Start it with: qwen-local start")
+    else:
+        tunnel, port, wport = open_tunnel(server_ip())
+        ollama, web = f"http://127.0.0.1:{port}", f"http://127.0.0.1:{wport}"
     syncer = None
-    voice = Voice(wport)
-    bill = BillClock()
+    voice = Voice(web)
+    bill = BillClock(enabled=not LOCAL)
     vstate = voice.status()
     speak, lang = vstate == "ready", "en"
     try:
@@ -339,7 +353,7 @@ def main():
             reply, done, buf = "", None, ""
             try:
                 r = urllib.request.urlopen(urllib.request.Request(
-                    f"http://127.0.0.1:{port}/api/chat", body, {"Content-Type": "application/json"}))
+                    f"{ollama}/api/chat", body, {"Content-Type": "application/json"}))
                 in_think = False
                 print("\033[1;94mqwen:\033[0m ", end="", flush=True)
                 for line in r:
@@ -371,15 +385,17 @@ def main():
             chat["messages"].append({"role": "assistant", "content": reply})
             chat["updated"] = time.strftime("%Y-%m-%d %H:%M")
             save(path, chat)
-            if syncer:
-                syncer.wait()
-            syncer = subprocess.Popen(["qwen-web", "sync", name, "--quiet"],
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if not LOCAL:
+                if syncer:
+                    syncer.wait()
+                syncer = subprocess.Popen(["qwen-web", "sync", name, "--quiet"],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if done and done.get("prompt_eval_count", 0) + done.get("eval_count", 0) > CTX * 0.9:
                 print(f"[note: this chat is near the {CTX}-token memory limit; oldest parts will be dropped]")
     finally:
         voice.stop()
-        tunnel.terminate()
+        if tunnel:
+            tunnel.terminate()
         if syncer:
             syncer.wait()
 
