@@ -47,7 +47,7 @@ PC off: the **End** button on the phone deletes the server.
 | `qwen-session web` | Show the phone link and QR code again |
 | `qwen-session status` | Show whether a server is running, for how long, and the cost so far |
 | `qwen-session stop [--force]` | Save the phone's chats, lock the disk and delete the server (`--force` skips saving if the server can't be reached) |
-| `qwen-chat [chat]` / `qwen-chat -l` | Chat in the terminal / list chats |
+| `qwen-chat [chat]` / `qwen-chat -l` | Chat in the terminal, by typing or by voice (Enter on an empty line records from the mic; `/voice`, `/en`, `/no`) / list chats |
 | `qwen-web link --new` | Make a new phone link; the phone using the old one is logged out |
 | `qwen-web sync <chat>` / `--all` | Sync chats between the PC and the server by hand |
 | `stt-test record` / `run [--no]` | Compare speech-to-text models on your own voice (`--no` = Norwegian, with NB-Whisper) |

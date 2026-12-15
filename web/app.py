@@ -9,7 +9,7 @@ import asyncio, hashlib, hmac, json, os, queue, re, secrets, subprocess, tempfil
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 ETC = Path(os.environ.get("QWEN_WEB_ETC", "/etc/qwen-web"))
 DATA = Path(os.environ.get("QWEN_WEB_DATA", "/var/lib/qwen-web"))
@@ -59,7 +59,16 @@ def device():
         return None
 
 
+def pc_ok(req: Request):
+    """The terminal chat on the PC (qwen-chat) comes in over its SSH tunnel with its own key, so voice in the
+    terminal never uses up the one-device phone link. Only the key's hash is on the server."""
+    want, got = read_opt(ETC / "pc-key.sha"), req.headers.get("x-qwen-pc", "")
+    return bool(want and got) and hmac.compare_digest(sha(got), want)
+
+
 def need(req: Request):
+    if pc_ok(req):
+        return
     d = device()
     if not d or not hmac.compare_digest(sha(req.cookies.get(COOKIE, "")), d["cookie"]):
         raise HTTPException(401, "not logged in")
@@ -237,7 +246,7 @@ async def stt(req: Request):
     if not body:
         raise HTTPException(400, "no audio")
     ctype = req.headers.get("content-type", "")
-    suffix = ".mp4" if "mp4" in ctype or "aac" in ctype else ".ogg" if "ogg" in ctype else ".webm"
+    suffix = ".wav" if "wav" in ctype else ".mp4" if "mp4" in ctype or "aac" in ctype else ".ogg" if "ogg" in ctype else ".webm"
     with tempfile.NamedTemporaryFile(suffix=suffix, dir=AUDIO) as f:
         f.write(body)
         f.flush()
@@ -253,6 +262,24 @@ def audio(aid: str, req: Request):
     if not re.fullmatch(r"[0-9a-f]{32}", aid) or not (AUDIO / f"{aid}.wav").exists():
         raise HTTPException(404)
     return FileResponse(AUDIO / f"{aid}.wav", media_type="audio/wav")
+
+
+@app.post("/api/tts")
+async def tts_once(req: Request):
+    """One piece of text to speech, as WAV. Used by the terminal chat, which plays it on the PC."""
+    need(req)
+    if VOICE.state != "ready":
+        raise HTTPException(503, f"voice is {VOICE.state}")
+    body = await req.json()
+    text = MARKUP.sub("", str(body.get("text", ""))).strip()[:2000]
+    if not text:
+        raise HTTPException(400, "no text")
+    lang = "no" if body.get("lang") == "no" else "en"
+    aid = await asyncio.to_thread(VOICE.speak, text, lang)
+    f = AUDIO / f"{aid}.wav"
+    data = f.read_bytes()
+    f.unlink(missing_ok=True)
+    return Response(data, media_type="audio/wav")
 
 
 def clean_audio():

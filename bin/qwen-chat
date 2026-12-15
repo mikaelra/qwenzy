@@ -7,8 +7,12 @@
 
 In chat:  /bye  quit (chat is already saved)   /show  print the whole chat so far
           /think  /nothink  toggle the model's visible reasoning
+Voice (uses the server's speech recognition and voices, played on this PC):
+          Enter on an empty line  record from the mic; Enter again to stop and send (Ctrl-C cancels)
+          /voice  spoken replies on/off (on by default)    /en  /no  language you speak and get replies in
+          Ctrl-C while it talks  stop the talking
 """
-import json, os, socket, subprocess, sys, time, urllib.request
+import json, os, queue, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,20 +29,162 @@ def free_port():
 
 
 def open_tunnel(ip):
+    """One SSH connection: Ollama, and the phone page's app (for the voice), both only on this PC's 127.0.0.1."""
     KNOWN.parent.mkdir(parents=True, exist_ok=True)
-    port = free_port()
+    port, wport = free_port(), free_port()
     p = subprocess.Popen(["ssh", "-N", "-i", str(KEY), "-o", "ExitOnForwardFailure=yes",
                           "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={KNOWN}",
-                          "-o", "ServerAliveInterval=30", "-L", f"127.0.0.1:{port}:127.0.0.1:11434", f"qwen@{ip}"])
+                          "-o", "ServerAliveInterval=30", "-L", f"127.0.0.1:{port}:127.0.0.1:11434",
+                          "-L", f"127.0.0.1:{wport}:127.0.0.1:8080", f"qwen@{ip}"])
     for _ in range(50):
         if p.poll() is not None:
             sys.exit(f"SSH tunnel failed. If the server was rebuilt, remove its old entry: "
                      f"ssh-keygen -R {ip} -f {KNOWN}")
         try:
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=1); return p, port
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=1); return p, port, wport
         except Exception:
             time.sleep(0.3)
     p.terminate(); sys.exit("Ollama on the server did not answer.")
+
+
+# ---------- voice ----------
+
+PC_KEY = Q.WEB_CONFIG / "pc.key"
+VOICE_PROMPT = Q.ROOT / "tts-test" / "voice-prompt.txt"
+SENT = re.compile(r"[.!?…]+[\"'”’)\]]*\s+|\n+")
+
+
+def split_sentences(buf):
+    """Cut finished sentences off the front of buf (same rule as the phone page)."""
+    out, start = [], 0
+    for m in SENT.finditer(buf):
+        seg = buf[start:m.end()].strip()
+        if seg and (len(seg) >= 40 or "\n" in m.group(0)):
+            out.append(seg)
+            start = m.end()
+    return out, buf[start:]
+
+
+class Voice:
+    """Speech to text and text to speech run on the server (the phone page's app); the mic and the
+    speaker are this PC's (PipeWire: pw-record / pw-play)."""
+
+    def __init__(self, wport):
+        self.base = f"http://127.0.0.1:{wport}"
+        self.key = PC_KEY.read_text().strip() if PC_KEY.exists() else ""
+        self.texts, self.wavs = queue.Queue(), queue.Queue()
+        self.player, self.gen = None, 0
+        self.idle = threading.Event(); self.idle.set()
+        self.pending = 0
+        self.lock = threading.Lock()
+        threading.Thread(target=self._synth, daemon=True).start()
+        threading.Thread(target=self._play, daemon=True).start()
+
+    def req(self, path, data=None, ctype="application/json", timeout=300):
+        r = urllib.request.Request(self.base + path, data, {"X-Qwen-PC": self.key, "Content-Type": ctype})
+        return urllib.request.urlopen(r, timeout=timeout)
+
+    def status(self):
+        """'ready', or a short reason why the voice can't be used."""
+        if not self.key:
+            return "no PC key yet (run: qwen-web deploy)"
+        try:
+            v = json.loads(self.req("/api/status", timeout=5).read()).get("voice", "?")
+            return "ready" if v == "ready" else f"server voice is {v}"
+        except urllib.error.HTTPError as e:
+            return "the server doesn't know this PC's key (run: qwen-web deploy)" if e.code == 401 else f"error {e.code}"
+        except Exception:
+            return "phone page app not running on the server"
+
+    def record(self, lang):
+        """Record until Enter; returns the text, or None if cancelled."""
+        fd, wav = tempfile.mkstemp(suffix=".wav", prefix="qwen-mic-"); os.close(fd)
+        rec = subprocess.Popen(["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16", wav],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            print("\033[31m● recording\033[0m — Enter to send, Ctrl-C to cancel", flush=True)
+            t0 = time.time()
+            try:
+                input()
+            except (KeyboardInterrupt, EOFError):
+                print("[cancelled]"); return None
+            finally:
+                rec.send_signal(signal.SIGINT)
+                try:
+                    rec.wait(3)
+                except subprocess.TimeoutExpired:
+                    rec.kill()
+            secs = time.time() - t0
+            if secs < 0.5:
+                print("[too short]"); return None
+            print(f"[{secs:.0f} s of audio, recognising ...]", flush=True)
+            r = self.req(f"/api/stt?lang={lang}", Path(wav).read_bytes(), "audio/wav")
+            d = json.loads(r.read())
+            return d.get("text", "").strip()
+        finally:
+            Path(wav).unlink(missing_ok=True)
+
+    def say(self, text, lang):
+        if not text.strip():
+            return
+        with self.lock:
+            self.pending += 1; self.idle.clear()
+        self.texts.put((self.gen, text, lang))
+
+    def _done_one(self):
+        with self.lock:
+            self.pending -= 1
+            if self.pending <= 0:
+                self.pending = 0; self.idle.set()
+
+    def _synth(self):
+        while True:
+            gen, text, lang = self.texts.get()
+            if gen != self.gen:
+                self._done_one(); continue
+            try:
+                data = self.req("/api/tts", json.dumps({"text": text, "lang": lang}).encode()).read()
+                self.wavs.put((gen, data))
+            except Exception as e:
+                print(f"\n[voice error: {e}]"); self._done_one()
+
+    def _play(self):
+        while True:
+            gen, data = self.wavs.get()
+            if gen == self.gen:
+                fd, f = tempfile.mkstemp(suffix=".wav", prefix="qwen-say-"); os.write(fd, data); os.close(fd)
+                self.player = subprocess.Popen(["pw-play", f], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.player.wait(); self.player = None
+                Path(f).unlink(missing_ok=True)
+            self._done_one()
+
+    def stop(self):
+        """Stop talking now and drop what is still queued."""
+        self.gen += 1
+        p = self.player
+        if p:
+            p.terminate()
+
+    def wait(self):
+        """Wait until everything is said; Ctrl-C stops the talking."""
+        try:
+            while not self.idle.wait(0.2):
+                pass
+        except KeyboardInterrupt:
+            self.stop(); print("[stopped talking]")
+            self.idle.wait(5)
+
+
+def instructions(speak, lang):
+    """Same as the phone page: sent with the newest message only, never saved."""
+    parts = []
+    if speak and VOICE_PROMPT.exists():
+        parts.append(VOICE_PROMPT.read_text().strip())
+    if speak or lang == "no":
+        parts.append("Reply in Norwegian (bokmål)." if lang == "no" else "Reply in English.")
+    if not parts:
+        return ""
+    return "\n\n[Instructions from the app, not written by the user:\n" + "\n".join(parts) + "]"
 
 
 def save(path, chat):
@@ -64,20 +210,48 @@ def main():
     chat = json.loads(path.read_text()) if path.exists() else {"model": MODEL, "messages": []}
     think = False
 
-    tunnel, port = open_tunnel(server_ip())
+    tunnel, port, wport = open_tunnel(server_ip())
     syncer = None
+    voice = Voice(wport)
+    vstate = voice.status()
+    speak, lang = vstate == "ready", "en"
     try:
         n = len(chat["messages"])
         print(f"Chat '{name}' ({'new' if n == 0 else f'{n} messages, continuing'}). /bye to quit, /show to view.")
+        if vstate == "ready":
+            print("Voice ready: press Enter on an empty line to talk. /voice spoken replies on/off, /en /no language.")
+        else:
+            print(f"Voice not available: {vstate}. Typing works as usual.")
         while True:
             try:
-                text = input("\n>>> ").strip()
+                text = input(f"\n{'🔊' if speak else ''}{lang} >>> ").strip()
             except (EOFError, KeyboardInterrupt):
                 print(); break
             if not text:
-                continue
+                if vstate != "ready":
+                    vstate = voice.status()
+                    if vstate != "ready":
+                        print(f"[voice not available: {vstate}]"); continue
+                try:
+                    text = voice.record(lang)
+                except Exception as e:
+                    print(f"[speech recognition failed: {e}]"); continue
+                if not text:
+                    if text is not None:
+                        print("[nothing heard]")
+                    continue
+                print(f"\033[2myou said:\033[0m {text}")
             if text == "/bye":
                 break
+            if text == "/voice":
+                speak = not speak
+                if speak and vstate != "ready":
+                    vstate = voice.status()
+                    if vstate != "ready":
+                        speak = False; print(f"[voice not available: {vstate}]"); continue
+                print(f"spoken replies {'on' if speak else 'off'}"); continue
+            if text in ("/en", "/no"):
+                lang = text[1:]; print("English" if lang == "en" else "Norsk"); continue
             if text in ("/think", "/nothink"):
                 think = text == "/think"; print(f"thinking {'on' if think else 'off'}"); continue
             if text == "/show":
@@ -85,9 +259,10 @@ def main():
                     print(f"\n[{m['role']}]\n{m['content']}")
                 continue
             chat["messages"].append({"role": "user", "content": text})
-            body = json.dumps({"model": MODEL, "messages": chat["messages"], "stream": True,
+            sent = chat["messages"][:-1] + [{"role": "user", "content": text + instructions(speak, lang)}]
+            body = json.dumps({"model": MODEL, "messages": sent, "stream": True,
                                "think": think, "options": {"num_ctx": CTX}}).encode()
-            reply, done = "", None
+            reply, done, buf = "", None, ""
             try:
                 r = urllib.request.urlopen(urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/chat", body, {"Content-Type": "application/json"}))
@@ -103,10 +278,18 @@ def main():
                         if in_think:
                             print("\033[0m\n", end=""); in_think = False
                         reply += msg["content"]; print(msg["content"], end="", flush=True)
+                        if speak:
+                            parts, buf = split_sentences(buf + msg["content"])
+                            for s in parts:
+                                voice.say(s, lang)
                     if d.get("done"):
                         done = d
                 print("\033[0m")
+                if speak:
+                    voice.say(buf, lang)
+                    voice.wait()
             except KeyboardInterrupt:
+                voice.stop()
                 print("\n[interrupted]")
             except Exception as e:
                 print(f"\n[error: {e}]"); chat["messages"].pop(); continue
@@ -120,6 +303,7 @@ def main():
             if done and done.get("prompt_eval_count", 0) + done.get("eval_count", 0) > CTX * 0.9:
                 print(f"[note: this chat is near the {CTX}-token memory limit; oldest parts will be dropped]")
     finally:
+        voice.stop()
         tunnel.terminate()
         if syncer:
             syncer.wait()

@@ -16,7 +16,7 @@ Chats live in ~/qwen-chats/ as always. The server keeps its copies on an encrypt
 holds it in memory. Phone chats come back to this PC at the next 'qwen-session start'. Sync never drops messages: if the PC and the phone both added to the same chat, the phone's version is kept
 next to it as <chat>.phone-<time>.json.
 """
-import io, json, os, re, secrets, shlex, subprocess, sys, tarfile, time
+import hashlib, io, json, os, re, secrets, shlex, subprocess, sys, tarfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +27,7 @@ SRC = Q.ROOT / "web"
 VOICE_PROMPT = Q.ROOT / "tts-test" / "voice-prompt.txt"
 VOCAB = Q.ROOT / "stt-test" / "vocab.txt"
 VOLUME_KEY = Q.WEB_CONFIG / "volume.key"
+PC_KEY = Q.WEB_CONFIG / "pc.key"   # lets the terminal chat (qwen-chat) use the voice; separate from the phone link
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 APP_FILES = ("app.py", "setup.sh", "volume.sh", "lock.sh", "end.sh", "qwen-web.service", "qwen-end.path",
              "qwen-end.service", "static/index.html")
@@ -94,6 +95,14 @@ def write_session(s):
     tmp.replace(SESSION)
 
 
+def pc_key():
+    if not PC_KEY.exists():
+        Q.WEB_CONFIG.mkdir(parents=True, exist_ok=True)
+        PC_KEY.write_text(secrets.token_urlsafe(32))
+        os.chmod(PC_KEY, 0o600)
+    return PC_KEY.read_text().strip()
+
+
 def deploy(chat=None):
     ip = server_ip()
     old = session()
@@ -134,6 +143,7 @@ def deploy(chat=None):
         sys.exit(f"deploy failed: {r.stderr.strip()}")
     put(ip, "/etc/qwen-web/config.json", json.dumps(cfg), "640", "root:qwenweb")
     put(ip, "/etc/qwen-web/token", token, "640", "root:qwenweb")
+    put(ip, "/etc/qwen-web/pc-key.sha", hashlib.sha256(pc_key().encode()).hexdigest(), "640", "root:qwenweb")
     put(ip, "/etc/qwen-web/voice-prompt.txt", VOICE_PROMPT.read_text() if VOICE_PROMPT.exists() else "", "640", "root:qwenweb")
     put(ip, "/etc/qwen-web/vocab.txt", VOCAB.read_text() if VOCAB.exists() else "", "640", "root:qwenweb")
     put(ip, "/run/qwen-web/hcloud-token", Q.token())
