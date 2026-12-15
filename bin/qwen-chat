@@ -175,6 +175,51 @@ class Voice:
             self.idle.wait(5)
 
 
+class BillClock:
+    """Hetzner bills every started hour from when the server was created. Warns in the last 10 minutes of each."""
+
+    def __init__(self):
+        self.created, self.price, self.warned = None, 0.0, 0
+        try:
+            from datetime import datetime
+            s = Q.server()
+            loc = s["location"]["name"] if "location" in s else s["datacenter"]["location"]["name"]
+            self.created = datetime.fromisoformat(s["created"].replace("Z", "+00:00")).timestamp()
+            self.price = Q.hourly_price(s["server_type"]["name"], loc)
+        except Exception:
+            pass   # no Hetzner token here or the API is down: chat works, just without the warning
+        if self.created:
+            threading.Thread(target=self._watch, daemon=True).start()
+
+    def left(self):
+        """(billed hour number, whole minutes left in it), or None."""
+        if not self.created:
+            return None
+        secs = time.time() - self.created
+        hour = int(secs // 3600) + 1
+        return hour, int((hour * 3600 - secs + 59) // 60)
+
+    def warning(self):
+        h = self.left()
+        if not h or h[1] > 10:
+            return ""
+        hour, mins = h
+        return (f"Billed hour {hour} ends in {mins} min. Stop before then (/bye, then qwen-session stop), "
+                f"or hour {hour + 1} starts (+€{self.price:.2f}).")
+
+    def prompt_tag(self):
+        h = self.left()
+        return f"\033[33m⏳{h[1]}m\033[0m " if h and h[1] <= 10 else ""
+
+    def _watch(self):
+        while True:
+            h = self.left()
+            if h and h[1] <= 10 and self.warned != h[0]:
+                self.warned = h[0]
+                print(f"\a\n\033[33m[{self.warning()}]\033[0m", flush=True)
+            time.sleep(20)
+
+
 def instructions(speak, lang):
     """Same as the phone page: sent with the newest message only, never saved."""
     parts = []
@@ -213,6 +258,7 @@ def main():
     tunnel, port, wport = open_tunnel(server_ip())
     syncer = None
     voice = Voice(wport)
+    bill = BillClock()
     vstate = voice.status()
     speak, lang = vstate == "ready", "en"
     try:
@@ -224,7 +270,7 @@ def main():
             print(f"Voice not available: {vstate}. Typing works as usual.")
         while True:
             try:
-                text = input(f"\n{'🔊' if speak else ''}{lang} >>> ").strip()
+                text = input(f"\n{bill.prompt_tag()}{'🔊' if speak else ''}{lang} >>> ").strip()
             except (EOFError, KeyboardInterrupt):
                 print(); break
             if not text:
