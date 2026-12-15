@@ -5,7 +5,8 @@ or by voice. The server is created when you start a session and deleted when you
 hours you use (~€0.47/hour). Your chats stay on your PC.
 
 - **Model:** Qwen4-35B-A3B, abliterated, Q4_K_M ([satellitedown/Qwen4-35B-A3B-Abliterated-GGUF](https://huggingface.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF)), on Ollama.
-  It runs CPU-only on a Hetzner CCX43 (16 vCPU, 64 GB). Replies come at ~25 tokens/s.
+  It runs CPU-only on a Hetzner CCX43 (16 vCPU, 64 GB). Replies come at ~20–25 tokens/s, depending on the host
+  Hetzner gives you. Another model can be set with `QWENZY_MODEL` (see Settings).
 - **Phone page:** an HTTPS page served by the session's server. Voice goes in through Whisper and comes back
   through Kokoro (English) or Piper (Norwegian). Hands-free talk works while the screen is on.
 - **Encrypted disk:** a Hetzner volume that stays between sessions. It holds the phone's chats and a copy of the
@@ -16,8 +17,12 @@ hours you use (~€0.47/hour). Your chats stay on your PC.
 - **A Hetzner Cloud account and an API key with Read & Write access.** In the console: your project → Security →
   API tokens. Use a project of its own for qwenzy, because the server is given this key so the phone can end a
   session.
-- **Python 3.11 or newer, and OpenSSH.** This is standard on Linux and macOS.
-- **Optional:** PipeWire (`pw-record`, `pw-play`) for the `stt-test`/`tts-test` tools on Linux.
+- **Python 3.11 or newer, and OpenSSH.** This is standard on Linux and macOS. On Windows, use WSL.
+- **For voice in the terminal:** Linux with PipeWire (`pw-record`, `pw-play`; standard on current Fedora and
+  Ubuntu). The `stt-test`/`tts-test` tools need it too. Without it, you type in the terminal and use the phone page
+  for voice, which works from any phone or browser.
+- **A Hetzner account allowed a 16-vCPU dedicated server.** New accounts start with limits. If `start` says the
+  limit is exceeded, ask Hetzner for a higher one (the Limits page in the Cloud Console, or a support request).
 
 Nothing else: the commands call Hetzner's API directly.
 
@@ -81,7 +86,9 @@ your PC anyway.
 
 Environment variables (defaults in brackets):
 - `QWENZY_SERVER_TYPE` [`ccx43`], `QWENZY_LOCATION` [`hel1`]
-- `QWENZY_VOLUME_GB` [`50`]: the model alone needs ~36 GB
+- `QWENZY_MODEL` [`hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M`]: any model Ollama can pull. It
+  has to fit in the server's 64 GB of memory. A copy is kept on the disk, so a second model needs a bigger disk.
+- `QWENZY_VOLUME_GB` [`50`]: the default model alone needs ~36 GB
 - `QWENZY_CHATS` [`~/qwen-chats`], `QWENZY_SSH_KEY` [`~/.ssh/qwenzy`]
 
 Qwen's voice-mode rules live in `tts-test/voice-prompt.txt`: spoken style, replies roughly as long as your message,
@@ -97,6 +104,9 @@ experiments/  measurements made while building this (boot times, speeds, voice a
 ```
 
 ## Known limits
+
+- **The very first start in an empty Hetzner project is the least tested path** (creating the SSH key and the disk).
+  If it fails there, the error says what Hetzner refused; please open an issue.
 
 - **On iPhone, hands-free talk stops when the screen locks.** iOS pauses web pages; this needs a native app.
 - **The phone page uses Whisper large-v3** for speech to text. NB-Whisper Large is more accurate on Norwegian
