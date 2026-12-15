@@ -338,6 +338,7 @@ def main():
                 r = urllib.request.urlopen(urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/chat", body, {"Content-Type": "application/json"}))
                 in_think = False
+                print("\033[1;94mqwen:\033[0m ", end="", flush=True)
                 for line in r:
                     d = json.loads(line)
                     msg = d.get("message", {})
@@ -348,7 +349,7 @@ def main():
                     if msg.get("content"):
                         if in_think:
                             print("\033[0m\n", end=""); in_think = False
-                        reply += msg["content"]; print(msg["content"], end="", flush=True)
+                        reply += msg["content"]; print(f"\033[94m{msg['content']}\033[0m", end="", flush=True)
                         if speak:
                             parts, buf = split_sentences(buf + msg["content"])
                             for s in parts:
