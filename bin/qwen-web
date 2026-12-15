@@ -109,7 +109,7 @@ def deploy(chat=None):
     token = old["token"] if old and old["ip"] == ip else secrets.token_urlsafe(32)
     host = ip.replace(".", "-") + ".sslip.io"
     created, price = server_info()
-    cfg = dict(CONFIG, host=host, created=created, price_hourly=price)
+    cfg = dict(CONFIG, host=host, created=created, price_hourly=price, model=Q.MODEL)
 
     # 1. app files
     buf = io.BytesIO()

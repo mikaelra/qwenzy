@@ -79,6 +79,24 @@ def setup():
     print(f"SSH key: {Q.KEY}\nReady. Start with: qwen-session start <chat-name>")
 
 
+def explain_create_error(e):
+    """Hetzner's refusal to create the server, with what to do about it."""
+    hints = {
+        "resource_limit_exceeded":
+            f"Your Hetzner account isn't allowed a server this big yet. New accounts start with limits on dedicated "
+            f"vCPUs. Ask Hetzner for a higher limit (the Limits page in the Cloud Console, or a support request); "
+            f"qwenzy needs room for one {Q.SERVER_TYPE}. No server was created.",
+        "resource_unavailable":
+            f"Hetzner has no {Q.SERVER_TYPE} free in {Q.LOCATION} right now. Try again later. A server in another "
+            f"location can't use the disk, which stays in {Q.LOCATION}.",
+        "placement_error":
+            f"Hetzner couldn't place a {Q.SERVER_TYPE} in {Q.LOCATION} right now. Try again in a few minutes.",
+        "token_readonly":
+            "Your API key is read-only. Make a new one with Read & Write access and run: qwen-session setup",
+    }
+    return f"{e}\n\n{hints.get(e.code, 'No server was created.')}"
+
+
 def ensure_hetzner_ssh_key():
     pub = Q.ensure_ssh_key()
     keys = Q.api("GET", f"/ssh_keys?name={Q.SSH_KEY_NAME}")["ssh_keys"]
@@ -161,9 +179,12 @@ def start(chat):
         pub = ensure_hetzner_ssh_key()
         vol = ensure_volume()
         user_data = CLOUD_INIT.read_text().replace("__SSH_PUBLIC_KEY__", pub).replace("__MODEL__", Q.MODEL)
-        r = Q.api("POST", "/servers", {"name": Q.SERVER, "server_type": Q.SERVER_TYPE, "location": Q.LOCATION,
-                                       "image": Q.IMAGE, "ssh_keys": [Q.SSH_KEY_NAME], "user_data": user_data,
-                                       "volumes": [vol["id"]], "automount": False})
+        try:
+            r = Q.api("POST", "/servers", {"name": Q.SERVER, "server_type": Q.SERVER_TYPE, "location": Q.LOCATION,
+                                           "image": Q.IMAGE, "ssh_keys": [Q.SSH_KEY_NAME], "user_data": user_data,
+                                           "volumes": [vol["id"]], "automount": False})
+        except Q.ApiError as e:
+            sys.exit(explain_create_error(e))
         ip = r["server"]["public_net"]["ipv4"]["ip"]
         log(f"created {Q.SERVER} {ip}")
         times = {}

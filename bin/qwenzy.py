@@ -6,6 +6,7 @@ then the active context of the hcloud CLI if you happen to use it.
 
 Settings can be changed with environment variables (defaults in brackets):
   QWENZY_SERVER_TYPE [ccx43]  QWENZY_LOCATION [hel1]  QWENZY_VOLUME_GB [50]
+  QWENZY_MODEL [hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M] (any Ollama model name)
   QWENZY_CHATS [~/qwen-chats]  QWENZY_SSH_KEY [~/.ssh/qwenzy, or ~/.ssh/qwen4_hetzner if that exists]
 """
 import json, os, subprocess, sys, time, urllib.error, urllib.request
@@ -17,7 +18,7 @@ WEB_CONFIG = Path.home() / ".config" / "qwen-web"       # phone-link session + c
 CHATS = Path(os.environ.get("QWENZY_CHATS", Path.home() / "qwen-chats"))
 KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
 
-MODEL = "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M"
+MODEL = os.environ.get("QWENZY_MODEL", "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M")
 CTX = 32768
 SERVER = "qwen4"
 SERVER_TYPE = os.environ.get("QWENZY_SERVER_TYPE", "ccx43")
@@ -70,7 +71,9 @@ def save_token(t):
 # ---------- Hetzner API ----------
 
 class ApiError(Exception):
-    pass
+    def __init__(self, msg, code=""):
+        super().__init__(msg)
+        self.code = code   # Hetzner's error code, e.g. resource_limit_exceeded
 
 
 def api(method, path, body=None, tok=None):
@@ -83,11 +86,13 @@ def api(method, path, body=None, tok=None):
             raw = r.read()
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
+        code = ""
         try:
-            msg = json.loads(e.read())["error"]["message"]
+            err = json.loads(e.read())["error"]
+            msg, code = err["message"], err.get("code", "")
         except Exception:
             msg = str(e)
-        raise ApiError(f"Hetzner API {method} {path}: {msg}") from None
+        raise ApiError(f"Hetzner API {method} {path}: {msg}", code) from None
 
 
 def wait_action(action, what="Hetzner"):

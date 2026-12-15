@@ -14,7 +14,7 @@ Voice (uses the server's speech recognition and voices, played on this PC):
           /voice  spoken replies on/off (on by default)    /en  /no  language you speak and get replies in
           Ctrl-C while it talks  stop the talking
 """
-import json, os, queue, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import json, os, queue, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -88,6 +88,9 @@ class Voice:
 
     def status(self):
         """'ready', or a short reason why the voice can't be used."""
+        missing = [t for t in ("pw-record", "pw-play") if not shutil.which(t)]
+        if missing:
+            return f"this PC has no {' / '.join(missing)} (voice in the terminal needs PipeWire, i.e. Linux; the phone page works anywhere)"
         if not self.key:
             return "no PC key yet (run: qwen-web deploy)"
         try:
