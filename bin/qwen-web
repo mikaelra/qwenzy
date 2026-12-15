@@ -19,15 +19,14 @@ next to it as <chat>.phone-<time>.json.
 import io, json, os, re, secrets, shlex, subprocess, sys, tarfile, time
 from pathlib import Path
 
-CHATS = Path.home() / "qwen-chats"
-KEY = Path.home() / ".ssh" / "qwen4_hetzner"
-KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
-SESSION = Path.home() / ".config" / "qwen-web" / "session.json"
-SRC = Path.home() / "qwen4-hetzner" / "web"
-VOICE_PROMPT = Path.home() / "qwen4-hetzner" / "tts-test" / "voice-prompt.txt"
-VOCAB = Path.home() / "qwen4-hetzner" / "stt-test" / "vocab.txt"
-VOLUME_KEY = Path.home() / ".config" / "qwen-web" / "volume.key"
-SERVER = "qwen4"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qwenzy as Q
+CHATS, KEY, KNOWN = Q.CHATS, Q.KEY, Q.KNOWN
+SESSION = Q.WEB_CONFIG / "session.json"
+SRC = Q.ROOT / "web"
+VOICE_PROMPT = Q.ROOT / "tts-test" / "voice-prompt.txt"
+VOCAB = Q.ROOT / "stt-test" / "vocab.txt"
+VOLUME_KEY = Q.WEB_CONFIG / "volume.key"
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 APP_FILES = ("app.py", "setup.sh", "volume.sh", "lock.sh", "end.sh", "qwen-web.service", "qwen-end.path",
              "qwen-end.service", "static/index.html")
@@ -36,13 +35,7 @@ REMOTE_CHATS = "/var/lib/qwen-web/chats"
 
 
 def server_ip():
-    ip = os.environ.get("QWEN_IP")
-    if ip:
-        return ip
-    r = subprocess.run(["hcloud", "server", "ip", SERVER], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit("No Qwen server running.")
-    return r.stdout.strip()
+    return Q.server_ip()
 
 
 def session():
@@ -79,22 +72,10 @@ def volume_key():
     return VOLUME_KEY.read_bytes()
 
 
-def hcloud_token():
-    """The active hcloud context's API key, so the server can delete itself when the phone ends the session."""
-    if os.environ.get("HCLOUD_TOKEN"):
-        return os.environ["HCLOUD_TOKEN"]
-    import tomllib
-    c = tomllib.loads((Path.home() / ".config" / "hcloud" / "cli.toml").read_text())
-    return next(x["token"] for x in c["contexts"] if x["name"] == c["active_context"])
-
-
 def server_info():
-    d = json.loads(subprocess.run(["hcloud", "server", "describe", SERVER, "-o", "json"],
-                                  capture_output=True, text=True, check=True).stdout)
-    t = json.loads(subprocess.run(["hcloud", "server-type", "describe", d["server_type"]["name"], "-o", "json"],
-                                  capture_output=True, text=True, check=True).stdout)
-    price = next(p for p in t["prices"] if p["location"] == (d.get("location") or d["datacenter"]["location"])["name"])
-    return d["created"], float(price["price_hourly"]["gross"])
+    s = Q.server()
+    loc = s["location"]["name"] if "location" in s else s["datacenter"]["location"]["name"]
+    return s["created"], Q.hourly_price(s["server_type"]["name"], loc)
 
 
 def put(ip, path, content, mode="600", owner="root:root"):
@@ -143,7 +124,11 @@ def deploy(chat=None):
     r = ssh(ip, " && ".join([
         "id qwenweb >/dev/null 2>&1 || useradd --system --home-dir /var/lib/qwen-web --shell /usr/sbin/nologin qwenweb",
         "mkdir -p /etc/qwen-web /var/lib/qwen-web/chats /var/lib/qwen-web/audio",
-        "chown -R qwenweb:qwenweb /var/lib/qwen-web && chmod 700 /var/lib/qwen-web",
+        # the disk also holds Ollama's model folder (owned by ollama), so only the web app's own parts change owner
+        "chown qwenweb:qwenweb /var/lib/qwen-web && chmod 711 /var/lib/qwen-web",
+        "chown -R qwenweb:qwenweb /var/lib/qwen-web/chats /var/lib/qwen-web/audio",
+        "chmod 700 /var/lib/qwen-web/chats /var/lib/qwen-web/audio",
+        "for f in current .device; do [ -e /var/lib/qwen-web/$f ] && chown qwenweb:qwenweb /var/lib/qwen-web/$f; done; true",
         "chown root:qwenweb /etc/qwen-web && chmod 750 /etc/qwen-web"]))
     if r.returncode:
         sys.exit(f"deploy failed: {r.stderr.strip()}")
@@ -151,7 +136,7 @@ def deploy(chat=None):
     put(ip, "/etc/qwen-web/token", token, "640", "root:qwenweb")
     put(ip, "/etc/qwen-web/voice-prompt.txt", VOICE_PROMPT.read_text() if VOICE_PROMPT.exists() else "", "640", "root:qwenweb")
     put(ip, "/etc/qwen-web/vocab.txt", VOCAB.read_text() if VOCAB.exists() else "", "640", "root:qwenweb")
-    put(ip, "/run/qwen-web/hcloud-token", hcloud_token())
+    put(ip, "/run/qwen-web/hcloud-token", Q.token())
     # 4. end-from-phone trigger, then install the rest in the background
     ssh(ip, "cp /opt/qwen-web/app/qwen-end.path /opt/qwen-web/app/qwen-end.service /etc/systemd/system/ "
             "&& systemctl daemon-reload && systemctl enable --now qwen-end.path; "

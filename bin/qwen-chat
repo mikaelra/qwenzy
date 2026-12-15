@@ -11,23 +11,13 @@ In chat:  /bye  quit (chat is already saved)   /show  print the whole chat so fa
 import json, os, socket, subprocess, sys, time, urllib.request
 from pathlib import Path
 
-CHATS = Path.home() / "qwen-chats"
-KEY = Path.home() / ".ssh" / "qwen4_hetzner"
-KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
-MODEL = "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M"
-SERVER = "qwen4"          # Hetzner server name; IP is looked up with hcloud
-CTX = 32768
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qwenzy as Q
+CHATS, KEY, KNOWN, MODEL, CTX = Q.CHATS, Q.KEY, Q.KNOWN, Q.MODEL, Q.CTX
 
 
 def server_ip():
-    ip = os.environ.get("QWEN_IP")
-    if ip:
-        return ip
-    try:
-        return subprocess.run(["hcloud", "server", "ip", SERVER], capture_output=True,
-                              text=True, check=True).stdout.strip()
-    except Exception:
-        sys.exit("Could not find the server's IP (is the server running? set QWEN_IP=... to override)")
+    return Q.server_ip()
 
 
 def free_port():

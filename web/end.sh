@@ -5,7 +5,7 @@
 exec >> /root/qwen-end.log 2>&1
 echo "end requested $(date -u +%FT%TZ)"
 rm -f /var/lib/qwen-web/end-request
-systemctl stop qwen-web caddy
+systemctl stop qwen-web caddy ollama   # Ollama keeps the model open on the disk
 sync
 umount /var/lib/qwen-web && cryptsetup close qwen-data && echo "chat disk locked"
 ID=$(curl -fsS http://169.254.169.254/hetzner/v1/metadata/instance-id)

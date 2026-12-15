@@ -1,58 +1,107 @@
 # qwenzy
 
-A private, self-hosted Qwen you talk to from the PC or the phone, by text or by voice.
-A Hetzner server is created when a session starts and deleted when it ends, so you only pay while you use it.
+Your own private Qwen chatbot on a rented Hetzner server, which you talk to from your PC or your phone, by text
+or by voice. The server is created when you start a session and deleted when you stop, so you only pay for the
+hours you use (~€0.47/hour). Your chats stay on your PC.
 
-- **Model:** Qwen4-35B-A3B abliterated (GGUF Q4_K_M) on Ollama, on a Hetzner CCX43 in Helsinki (~€0.47/h).
-- **Chats:** stored on the PC in `~/qwen-chats/`. The server only holds copies.
-- **Phone page:** HTTPS page on the server, with voice in and out and hands-free talk (screen on).
-- **Voice:** Whisper for speech to text. Kokoro `af_sky` speaks English, Piper "talesyntese" speaks Norwegian.
+- **Model:** Qwen4-35B-A3B, abliterated, Q4_K_M ([satellitedown/Qwen4-35B-A3B-Abliterated-GGUF](https://huggingface.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF)), on Ollama.
+  It runs CPU-only on a Hetzner CCX43 (16 vCPU, 64 GB). Replies come at ~25 tokens/s.
+- **Phone page:** an HTTPS page served by the session's server. Voice goes in through Whisper and comes back
+  through Kokoro (English) or Piper (Norwegian). Hands-free talk works while the screen is on.
+- **Encrypted disk:** a Hetzner volume that stays between sessions. It holds the phone's chats and a copy of the
+  model, so the model is only downloaded once.
 
-## Commands
+## What you need
+
+- **A Hetzner Cloud account and an API key with Read & Write access.** In the console: your project → Security →
+  API tokens. Use a project of its own for qwenzy, because the server is given this key so the phone can end a
+  session.
+- **Python 3.11 or newer, and OpenSSH.** This is standard on Linux and macOS.
+- **Optional:** PipeWire (`pw-record`, `pw-play`) for the `stt-test`/`tts-test` tools on Linux.
+
+Nothing else: the commands call Hetzner's API directly.
+
+## Install
+
+```bash
+git clone https://github.com/mikaelra/qwenzy.git
+cd qwenzy
+./install.sh          # links the commands into ~/.local/bin, asks for your API key, makes an SSH key
+```
+
+## Use
+
+```bash
+qwen-session start notes   # create the server and open the chat "notes" (first time ~10 min, later faster)
+qwen-session stop          # save the phone's chats, lock the disk, delete the server
+```
+
+When the server is up, `start` shows a QR code. Scan it with your phone. Once the phone is in, you can switch the
+PC off: the **End** button on the phone deletes the server.
 
 | Command | What it does |
 |---|---|
-| `qwen-session start [chat]` | Create the server (~10 min), install the phone page, show its QR code, open the chat |
+| `qwen-session setup` | Save or replace your API key, make an SSH key |
+| `qwen-session start [chat]` | Create the server, install the phone page, show its QR code, open the chat |
 | `qwen-session chat [chat]` | Open a chat on the running server |
-| `qwen-session web` | Show the phone link and its QR code again |
-| `qwen-session status` | Is a server running, for how long, cost so far |
-| `qwen-session stop` | Save the phone's chats, lock the chat disk, delete the server |
+| `qwen-session web` | Show the phone link and QR code again |
+| `qwen-session status` | Show whether a server is running, for how long, and the cost so far |
+| `qwen-session stop [--force]` | Save the phone's chats, lock the disk and delete the server (`--force` skips saving if the server can't be reached) |
 | `qwen-chat [chat]` / `qwen-chat -l` | Chat in the terminal / list chats |
-| `qwen-web link --new` | New phone link; the phone using the old one is logged out |
+| `qwen-web link --new` | Make a new phone link; the phone using the old one is logged out |
 | `qwen-web sync <chat>` / `--all` | Sync chats between the PC and the server by hand |
-| `stt-test record` / `run [--no]` | Record clips, then compare speech-to-text models on your voice (English, or Norwegian with NB-Whisper) |
-| `tts-test ask [--no] "..."` / `voices` | Hear Qwen answer aloud / hear every available voice |
+| `stt-test record` / `run [--no]` | Compare speech-to-text models on your own voice (`--no` = Norwegian, with NB-Whisper) |
+| `tts-test ask [--no] "..."` | Hear Qwen answer aloud with each voice (`--no` = Norwegian) |
 
-## The phone page
+## Costs
 
-- **One device per link.** The QR link opens the page once: the first device in is the only one let in.
-  The key is new for every server.
-- **You can switch the PC off** once the phone is in. The server finishes installing by itself.
-  The **End** button on the phone deletes the server, using a Hetzner key that the server holds only in memory.
-  The key works only for this Hetzner project.
-- **Chats survive ending from the phone.** They sit on an encrypted Hetzner volume, `qwen-data` (10 GB, LUKS2).
-  The volume's key exists only on the PC, in `~/.config/qwen-web/volume.key`; back it up.
-  The next `qwen-session start` brings the phone's messages into `~/qwen-chats/`.
-- **Sync never drops messages.** If the PC and the phone both changed a chat, the phone's version is kept next to
-  it as `<chat>.phone-<time>.json`.
-- **Voice mode rules** are in `tts-test/voice-prompt.txt`: spoken style, replies roughly as long as your message,
-  and read past misheard words. They're sent with the newest message only and never saved, so Ollama can
-  reuse what it already read of the chat.
+| What | Price |
+|---|---|
+| Server (CCX43, only while a session runs) | ~€0.47/hour, billed per started hour |
+| Encrypted disk `qwen-data`, 50 GB, kept between sessions | ~€2.75/month |
+
+Delete the disk in the Hetzner console if you stop using qwenzy. Its contents can't be read without the key on
+your PC anyway.
+
+## Security and privacy
+
+- **The phone link** is a secret made fresh for every server, and it lets in only the first device that opens it.
+  `qwen-web link --new` moves you to another device.
+- **Chats** live on your PC in `~/qwen-chats/`. The server's copies sit on the encrypted disk.
+  - The disk's key is only on your PC (`~/.config/qwen-web/volume.key`); the server holds it in memory only.
+    **Back that key up.**
+  - Sync never drops messages. If the PC and the phone both changed a chat, the phone's version is kept beside it
+    as `<chat>.phone-<time>.json`.
+- **Ollama** is never reachable from the internet. Only SSH (key only) and HTTPS are open.
+- **The Hetzner API key** is given to the server, in memory only, so the phone's End button can delete the server.
+  The web app itself can't read it. Anyone who broke into the server could use the key on your Hetzner project,
+  so give qwenzy a project of its own.
+
+## Settings
+
+Environment variables (defaults in brackets):
+- `QWENZY_SERVER_TYPE` [`ccx43`], `QWENZY_LOCATION` [`hel1`]
+- `QWENZY_VOLUME_GB` [`50`]: the model alone needs ~36 GB
+- `QWENZY_CHATS` [`~/qwen-chats`], `QWENZY_SSH_KEY` [`~/.ssh/qwenzy`]
+
+Qwen's voice-mode rules live in `tts-test/voice-prompt.txt`: spoken style, replies roughly as long as your message,
+and read past misheard words. Edit them freely.
 
 ## Layout
 
 ```
-bin/          the commands (linked from ~/.local/bin)
-web/          phone page: app.py (FastAPI), static/index.html, setup.sh, disk + end scripts, systemd units
-cloud-init.yaml   server boot: Ollama + model download
-stt-test/transcribe.py   speech-to-text comparison (runs on the server)
-tts-test/     tts.py (runs on the server), voice-prompt.txt
+bin/          the commands; bin/qwenzy.py holds what they share (Hetzner API, paths, settings)
+web/          phone page: app.py (FastAPI), static/index.html, server setup, disk and end scripts, systemd units
+cloud-init.yaml   server boot: Ollama, then the model from the disk or from Hugging Face
+experiments/  measurements made while building this (boot times, speeds, voice and speech-to-text tests)
 ```
 
-Not in the repo, on purpose: chats, keys, recordings, test results, `stt-test/vocab.txt`, logs.
+## Known limits
 
-## Not done yet
+- **On iPhone, hands-free talk stops when the screen locks.** iOS pauses web pages; this needs a native app.
+- **The phone page uses Whisper large-v3** for speech to text. NB-Whisper Large is more accurate on Norwegian
+  dialects but slower; see [experiments/03](experiments/03-speech-to-text.md).
 
-- Talking with the screen off needs a native iPhone app; iOS stops a web page's microphone when the screen locks.
-- Pick the speech-to-text model for the phone. It uses Whisper large-v3 now; NB-Whisper Large was the most accurate
-  on Norwegian dialect in testing.
+## License
+
+MIT, see [LICENSE](LICENSE).
