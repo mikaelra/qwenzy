@@ -2,6 +2,9 @@
 /*
 !/.gitignore
 !/README.md
+!/LICENSE
+!/install.sh
+!/experiments/
 !/cloud-init.yaml
 !/bin/
 !/web/

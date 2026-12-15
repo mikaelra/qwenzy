@@ -1,8 +1,9 @@
 #cloud-config
+# Template: qwen-session fills in __SSH_PUBLIC_KEY__ and __MODEL__ when it creates the server.
 users:
   - name: qwen
     shell: /usr/local/bin/qwen-chat
-    ssh_authorized_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ6cEef0buHlpE9z3/8qqCVc+1wJnEfkf451HEhgyb53 qwen4-hetzner"]
+    ssh_authorized_keys: ["__SSH_PUBLIC_KEY__"]
 write_files:
   - path: /usr/local/bin/qwen-chat
     permissions: '0755'
@@ -12,7 +13,32 @@ write_files:
       if [ "$1" = "-c" ]; then exec ollama run --think=false "$MODEL" "$2"; fi
       exec ollama run --think=false "$MODEL"
   - path: /etc/qwen-model
-    content: "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M"
+    content: "__MODEL__"
+  - path: /usr/local/bin/qwen-model
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      # Puts the model in place. If the encrypted chat disk gets unlocked (qwen-web deploy does that right
+      # after boot), Ollama keeps its models there: loaded from the disk when present, otherwise downloaded
+      # from Hugging Face onto the disk, so later sessions (and you) keep a copy. Without the disk: download
+      # to this server only, as before.
+      MODEL=$(cat /etc/qwen-model)
+      mark(){ echo "$1 $(date -u +%FT%T.%3NZ)" >> /root/marks; }
+      for i in $(seq 1 60); do mountpoint -q /var/lib/qwen-web && break; sleep 5; done
+      if mountpoint -q /var/lib/qwen-web; then
+        M=/var/lib/qwen-web/ollama/models
+        mkdir -p $M && chown -R ollama:ollama /var/lib/qwen-web/ollama && chmod 700 /var/lib/qwen-web/ollama
+        chmod 711 /var/lib/qwen-web
+        printf "[Service]\nEnvironment=OLLAMA_MODELS=$M\n" > /etc/systemd/system/ollama.service.d/models.conf
+        systemctl daemon-reload; systemctl restart ollama; sleep 3
+        if HOME=/root ollama list | grep -qF "$MODEL"; then
+          mark model_source=disk; mark model_pulled_rc=0; exit 0
+        fi
+        mark model_source=huggingface_to_disk
+      else
+        mark model_source=huggingface
+      fi
+      HOME=/root ollama pull "$MODEL" > /root/pull.log 2>&1; mark "model_pulled_rc=$?"
 runcmd:
   - mark(){ echo "$1 $(date -u +%FT%T.%3NZ)" >> /root/marks; }; mark boot_runcmd
   - echo /usr/local/bin/qwen-chat >> /etc/shells
@@ -22,4 +48,4 @@ runcmd:
   - mkdir -p /etc/systemd/system/ollama.service.d; printf "[Service]\nEnvironment=OLLAMA_KEEP_ALIVE=-1\nEnvironment=OLLAMA_CONTEXT_LENGTH=32768\n" > /etc/systemd/system/ollama.service.d/keep.conf
   - systemctl daemon-reload; systemctl enable --now ollama; sleep 3
   - echo "ollama_installed $(date -u +%FT%T.%3NZ)" >> /root/marks
-  - export HOME=/root; ollama pull hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M > /root/pull.log 2>&1; echo "model_pulled_rc=$? $(date -u +%FT%T.%3NZ)" >> /root/marks
+  - /usr/local/bin/qwen-model

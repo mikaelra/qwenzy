@@ -7,17 +7,19 @@
   stt-test run --no   Norwegian: Whisper large-v3, large-v3-turbo and NB-Whisper Large (trained on dialects)
   stt-test clear      delete the recorded clips
 
-Clips: ~/qwen4-hetzner/stt-test/clips/   Results: ~/qwen4-hetzner/stt-test/results-*.txt
-Optional: names/jargon in ~/qwen4-hetzner/stt-test/vocab.txt are given to Whisper as a hint.
+Clips: <repo>/stt-test/clips/   Results: <repo>/stt-test/results-*.txt
+Optional: names/jargon in <repo>/stt-test/vocab.txt are given to Whisper as a hint.
 """
 import json, os, shlex, signal, subprocess, sys, time, wave
 from pathlib import Path
 
-DIR = Path.home() / "qwen4-hetzner" / "stt-test"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qwenzy as Q
+DIR = Q.ROOT / "stt-test"
 CLIPS = DIR / "clips"
 VOCAB = DIR / "vocab.txt"
-KEY = Path.home() / ".ssh" / "qwen4_hetzner"
-KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
+KEY = Q.KEY
+KNOWN = Q.KNOWN
 PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 SETUP = f"""
 touch /root/stt-running
@@ -35,12 +37,7 @@ rm -f /root/stt-running
 
 
 def ip():
-    if os.environ.get("QWEN_IP"):
-        return os.environ["QWEN_IP"]
-    r = subprocess.run(["hcloud", "server", "ip", "qwen4"], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit("The Qwen server isn't running. Start it with: qwen-session start personal")
-    return r.stdout.strip()
+    return Q.server_ip()
 
 
 SSHOPTS = ["-i", str(KEY), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",

@@ -1,46 +1,28 @@
 #!/usr/bin/env python3
-"""Run a Qwen 4 work session on Hetzner: create server -> work -> delete server.
+"""Run a Qwen session on Hetzner: create a server -> chat (PC or phone) -> delete the server. You pay per hour used.
 
-  qwen-session start [chat]   create the server (~10 min), preload the chat, open it
+  qwen-session setup          first time: save your Hetzner API key, make an SSH key
+  qwen-session start [chat]   create the server (~10 min first time), show the phone QR code, open the chat
   qwen-session chat [chat]    open a chat on the running server (same as: qwen-chat <chat>)
   qwen-session web            show the link + QR code to continue your chats on your phone (with voice)
   qwen-session status         is a server running, for how long, cost so far
   qwen-session stop           save chats from the phone, delete the server, print time and cost
   qwen-session stop --force   delete even if the phone's chats can't be saved first
 
-Chats are stored in ~/qwen-chats/ (see qwen-chat). Session log: ~/qwen4-hetzner/sessions.log
+Chats are stored in ~/qwen-chats/. The encrypted disk 'qwen-data' (kept between sessions, ~€0.055/GB/month)
+holds the phone's chats and a copy of the model, so after the first session the model loads from there instead
+of being downloaded again. Session log: sessions.log, boot timings: boot-times.log (in this repo, git-ignored).
 """
-import json, math, subprocess, sys, time, urllib.request
+import getpass, json, math, os, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 
-NAME, TYPE, LOCATION, IMAGE = "qwen4", "ccx43", "hel1", "ubuntu-24.04"
-SSH_KEY_NAME = "qwen4-hetzner"
-VOLUME = "qwen-data"         # encrypted chat disk for the phone page; outlives the server
-KEY = Path.home() / ".ssh" / "qwen4_hetzner"
-KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
-DIR = Path.home() / "qwen4-hetzner"
-CLOUD_INIT = DIR / "cloud-init.yaml"
-LOG = DIR / "sessions.log"
-CHATS = Path.home() / "qwen-chats"
-MODEL = "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qwenzy as Q
 
-
-def hc(*args, check=True):
-    r = subprocess.run(["hcloud", *args], capture_output=True, text=True)
-    if check and r.returncode:
-        sys.exit(f"hcloud {' '.join(args)} failed:\n{r.stderr.strip()}")
-    return r
-
-
-def server():
-    r = hc("server", "describe", NAME, "-o", "json", check=False)
-    return json.loads(r.stdout) if r.returncode == 0 else None
-
-
-def hourly_price():
-    d = json.loads(hc("server-type", "describe", TYPE, "-o", "json").stdout)
-    return float(next(p for p in d["prices"] if p["location"] == LOCATION)["price_hourly"]["gross"])
+CLOUD_INIT = Q.ROOT / "cloud-init.yaml"
+LOG = Q.ROOT / "sessions.log"
+BOOT_LOG = Q.ROOT / "boot-times.log"
 
 
 def runtime(s):
@@ -49,9 +31,10 @@ def runtime(s):
 
 
 def cost(s):
-    created, dt = runtime(s)
+    _, dt = runtime(s)
     hours = max(1, math.ceil(dt.total_seconds() / 3600))
-    return dt, hours, hours * hourly_price()
+    return dt, hours, hours * Q.hourly_price(s["server_type"]["name"], s["datacenter"]["location"]["name"]
+                                             if "datacenter" in s else s["location"]["name"])
 
 
 def fmt(dt):
@@ -59,9 +42,7 @@ def fmt(dt):
 
 
 def ssh(ip, cmd, timeout=10, stdin=None):
-    return subprocess.run(["ssh", "-i", str(KEY), "-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}",
-                           "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={KNOWN}",
-                           f"root@{ip}", cmd], input=stdin, capture_output=True, text=True)
+    return subprocess.run(["ssh", *Q.ssh_opts(timeout), f"root@{ip}", cmd], input=stdin, capture_output=True, text=True)
 
 
 def log(line):
@@ -73,16 +54,89 @@ def step(t0, msg):
     print(f"[{fmt(datetime.now(timezone.utc) - t0)}] {msg}", flush=True)
 
 
+def env_ip(ip):
+    return dict(os.environ, QWEN_IP=ip)
+
+
+def setup():
+    print("qwenzy setup. You need a Hetzner Cloud API key with Read & Write access:\n"
+          "  console.hetzner.cloud -> your project -> Security -> API tokens -> Generate API token\n"
+          "Tip: use a project of its own, so this key can only touch qwenzy's server and disk.\n")
+    t = Q.token(required=False)
+    if t:
+        print("An API key is already set up. Press Enter to keep it, or paste a new one.")
+    new = getpass.getpass("Hetzner API key (hidden): ").strip()
+    if new:
+        try:
+            Q.api("GET", "/servers?per_page=1", tok=new)
+        except Exception as e:
+            sys.exit(f"That key didn't work: {e}")
+        Q.save_token(new)
+        print(f"Saved to {Q.CONFIG / 'hcloud-token'} (only readable by you).")
+    elif not t:
+        sys.exit("No key given.")
+    Q.ensure_ssh_key()
+    print(f"SSH key: {Q.KEY}\nReady. Start with: qwen-session start <chat-name>")
+
+
+def ensure_hetzner_ssh_key():
+    pub = Q.ensure_ssh_key()
+    keys = Q.api("GET", f"/ssh_keys?name={Q.SSH_KEY_NAME}")["ssh_keys"]
+    if not keys:
+        Q.api("POST", "/ssh_keys", {"name": Q.SSH_KEY_NAME, "public_key": pub})
+    elif keys[0]["public_key"].split()[:2] != pub.split()[:2]:
+        sys.exit(f"Your Hetzner project already has an SSH key called '{Q.SSH_KEY_NAME}' that isn't {Q.KEY}.pub. "
+                 f"Delete it in the Hetzner console (Security -> SSH keys) or set QWENZY_SSH_KEY to the matching key.")
+    return pub
+
+
+def ensure_volume():
+    v = Q.volume()
+    if v:
+        return v
+    print(f"Creating the encrypted disk '{Q.VOLUME}' ({Q.VOLUME_GB} GB, ~€{Q.VOLUME_GB * 0.055:.2f}/month, kept "
+          f"between sessions) for the phone's chats and a copy of the model.")
+    r = Q.api("POST", "/volumes", {"name": Q.VOLUME, "size": Q.VOLUME_GB, "location": Q.LOCATION, "automount": False})
+    Q.wait_action(r.get("action"), "creating the disk")
+    return r["volume"]
+
+
+def wait_model(ip, t0):
+    """Wait for the model: either loaded from the disk or downloaded. Returns where it came from."""
+    last, said = "", False
+    while True:
+        out = ssh(ip, "cat /root/marks 2>/dev/null; tail -c 300 /root/pull.log 2>/dev/null | tr '\\r' '\\n' "
+                      "| grep -o '[0-9]*%' | tail -1").stdout
+        src = next((l.split()[0].split("=")[1] for l in out.splitlines() if l.startswith("model_source=")), "")
+        if src and not said:
+            step(t0, {"disk": "model found on the disk, loading it from there",
+                      "huggingface_to_disk": "downloading the model (~35 GB) from Hugging Face onto the disk "
+                                             "(first time only)",
+                      "huggingface": "downloading the model (~35 GB) from Hugging Face"}.get(src, src))
+            said = True
+        if "model_pulled_rc=" in out:
+            if "model_pulled_rc=0" not in out:
+                sys.exit("Model download failed; see /root/pull.log on the server. Server is still running "
+                         "(billed): fix or run 'qwen-session stop'.")
+            if last:
+                print()
+            return src
+        pct = out.strip().splitlines()[-1] if out.strip() and out.strip().splitlines()[-1].endswith("%") else ""
+        if pct and pct != last:
+            print(f"\r    download {pct}   ", end="", flush=True); last = pct
+        time.sleep(5)
+
+
 def prewarm(ip, chat):
     """Send the saved conversation once so the server has it in memory; the first real question is then fast."""
-    path = CHATS / f"{chat}.json"
+    path = Q.CHATS / f"{chat}.json"
     if not path.exists():
         return
     msgs = json.loads(path.read_text())["messages"]
     if not msgs:
         return
-    body = json.dumps({"model": MODEL, "messages": msgs, "stream": False, "think": False,
-                       "options": {"num_predict": 1, "num_ctx": 32768}})
+    body = json.dumps({"model": Q.MODEL, "messages": msgs, "stream": False, "think": False,
+                       "options": {"num_predict": 1, "num_ctx": Q.CTX}})
     est = sum(len(m["content"]) for m in msgs) // 4
     print(f"    reading saved chat '{chat}' ({len(msgs)} messages, ~{est} tokens, ~{max(1, round(est / 75 / 60))} min)...",
           flush=True)
@@ -96,122 +150,111 @@ def prewarm(ip, chat):
 
 def start(chat):
     t0 = datetime.now(timezone.utc)
-    s = server()
+    s = Q.server()
     if s:
-        print(f"Server '{NAME}' is already running ({fmt(runtime(s)[1])}). Opening the chat.")
+        print(f"Server '{Q.SERVER}' is already running ({fmt(runtime(s)[1])}). Opening the chat.")
         ip = s["public_net"]["ipv4"]["ip"]
         if not web_session_for(ip):
-            subprocess.run(["qwen-web", "deploy", chat], env=dict(__import__("os").environ, QWEN_IP=ip))
+            subprocess.run(["qwen-web", "deploy", chat], env=env_ip(ip))
     else:
-        print(f"Creating {TYPE} in {LOCATION} at €{hourly_price():.3f}/h. Takes ~10 min, grab a coffee.")
-        if hc("ssh-key", "describe", SSH_KEY_NAME, check=False).returncode:
-            hc("ssh-key", "create", "--name", SSH_KEY_NAME, "--public-key-from-file", f"{KEY}.pub")
-        if hc("volume", "describe", VOLUME, check=False).returncode:
-            print(f"Creating the encrypted chat disk '{VOLUME}' (10 GB, ~€0.55/month, kept between sessions).")
-            hc("volume", "create", "--name", VOLUME, "--size", "10", "--location", LOCATION)
-        hc("server", "create", "--name", NAME, "--type", TYPE, "--location", LOCATION, "--image", IMAGE,
-           "--ssh-key", SSH_KEY_NAME, "--user-data-from-file", str(CLOUD_INIT), "--volume", VOLUME)
-        ip = server()["public_net"]["ipv4"]["ip"]
-        log(f"created {NAME} {ip}")
-        step(t0, f"server created ({ip})")
-        KNOWN.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["ssh-keygen", "-R", ip, "-f", str(KNOWN)], capture_output=True)
+        print(f"Creating {Q.SERVER_TYPE} in {Q.LOCATION} at €{Q.hourly_price():.3f}/h. Takes a few minutes.")
+        pub = ensure_hetzner_ssh_key()
+        vol = ensure_volume()
+        user_data = CLOUD_INIT.read_text().replace("__SSH_PUBLIC_KEY__", pub).replace("__MODEL__", Q.MODEL)
+        r = Q.api("POST", "/servers", {"name": Q.SERVER, "server_type": Q.SERVER_TYPE, "location": Q.LOCATION,
+                                       "image": Q.IMAGE, "ssh_keys": [Q.SSH_KEY_NAME], "user_data": user_data,
+                                       "volumes": [vol["id"]], "automount": False})
+        ip = r["server"]["public_net"]["ipv4"]["ip"]
+        log(f"created {Q.SERVER} {ip}")
+        times = {}
+        mark = lambda k: times.__setitem__(k, round((datetime.now(timezone.utc) - t0).total_seconds()))
+        mark("server_created"); step(t0, f"server created ({ip})")
+        subprocess.run(["ssh-keygen", "-R", ip, "-f", str(Q.KNOWN)], capture_output=True)
         while ssh(ip, "true", timeout=5).returncode:
             time.sleep(3)
-        step(t0, "SSH up, installing Ollama + downloading model (37 GB)")
-        r = subprocess.run(["qwen-web", "deploy", chat], env=dict(__import__("os").environ, QWEN_IP=ip))
+        mark("ssh_up"); step(t0, "SSH up, installing Ollama, unlocking the disk, setting up the phone page")
+        r = subprocess.run(["qwen-web", "deploy", chat], env=env_ip(ip))
         if r.returncode:
             print("    (phone page setup failed; text chat on the PC still works. Retry later: qwen-web deploy)")
         else:
-            subprocess.run(["qwen-web", "link"], env=dict(__import__("os").environ, QWEN_IP=ip))
+            subprocess.run(["qwen-web", "link"], env=env_ip(ip))
             print("    Scan it now and you can switch this PC off: the server finishes by itself, and the End\n"
                   "    button on the phone deletes it. Or keep waiting here to chat on the PC.")
-        last = ""
-        while True:
-            r = ssh(ip, "cat /root/marks 2>/dev/null; tail -c 300 /root/pull.log 2>/dev/null | tr '\\r' '\\n' | grep -o '[0-9]*%' | tail -1")
-            out = r.stdout
-            if "model_pulled_rc=" in out:
-                if "model_pulled_rc=0" not in out:
-                    sys.exit("Model download failed; see /root/pull.log on the server. Server is still running "
-                             "(billed): fix or run 'qwen-session stop'.")
-                break
-            pct = out.strip().splitlines()[-1] if out.strip() and out.strip().splitlines()[-1].endswith("%") else ""
-            if pct and pct != last:
-                print(f"\r    download {pct}   ", end="", flush=True); last = pct
-            time.sleep(10)
-        print()
-        step(t0, "model downloaded, loading it into memory")
-        ssh(ip, f"HOME=/root ollama run --think=false {MODEL} hi </dev/null >/dev/null 2>&1", timeout=30)
-        step(t0, "model loaded")
+        src = wait_model(ip, t0)
+        mark("model_on_server"); step(t0, "model in place, loading it into memory")
+        ssh(ip, f"HOME=/root ollama run --think=false {Q.MODEL} hi </dev/null >/dev/null 2>&1", timeout=30)
+        mark("model_loaded"); step(t0, "model loaded")
+        with BOOT_LOG.open("a") as f:
+            f.write(json.dumps({"at": f"{t0:%Y-%m-%dT%H:%M:%SZ}", "type": Q.SERVER_TYPE, "location": Q.LOCATION,
+                                "model_source": src, "seconds": times}) + "\n")
     prewarm(ip, chat)
     step(t0, f"ready, opening chat '{chat}'")
-    log(f"ready chat={chat} setup={fmt(datetime.now(timezone.utc) - t0)}")
+    log(f"ready setup={fmt(datetime.now(timezone.utc) - t0)}")
     chat_cmd(chat, ip)
     print("\nServer is still running (billed). 'qwen-session stop' when done, 'qwen-session chat' to continue.")
 
 
 def chat_cmd(chat, ip=None):
-    import os
-    env = dict(os.environ)
-    if ip:
-        env["QWEN_IP"] = ip
-    subprocess.run(["qwen-chat", chat], env=env)
+    subprocess.run(["qwen-chat", chat], env=env_ip(ip) if ip else None)
 
 
 def status():
-    s = server()
+    s = Q.server()
     if not s:
         print("No server running. Nothing is billed."); return
     dt, hours, eur = cost(s)
-    print(f"Server '{NAME}' {s['status']} at {s['public_net']['ipv4']['ip']}, up {fmt(dt)}, "
+    print(f"Server '{Q.SERVER}' {s['status']} at {s['public_net']['ipv4']['ip']}, up {fmt(dt)}, "
           f"billed so far: {hours} h = €{eur:.2f}")
 
 
 def web_session_for(ip):
     try:
-        return json.loads((Path.home() / ".config" / "qwen-web" / "session.json").read_text())["ip"] == ip
+        return json.loads((Q.WEB_CONFIG / "session.json").read_text())["ip"] == ip
     except Exception:
         return False
 
 
 def stop(force=False):
-    s = server()
+    s = Q.server()
     if not s:
         subprocess.run(["qwen-web", "forget"])
         print("No server running."); return
     ip = s["public_net"]["ipv4"]["ip"]
     if web_session_for(ip):
-        print("Saving chats from the phone page to ~/qwen-chats/ and locking the chat disk ...")
-        import os
-        r = subprocess.run(["qwen-web", "lock"], env=dict(os.environ, QWEN_IP=ip))
+        print("Saving chats from the phone page to ~/qwen-chats/ and locking the disk ...")
+        r = subprocess.run(["qwen-web", "lock"], env=env_ip(ip))
         if r.returncode and not force:
             sys.exit("Couldn't save the phone's chats, so the server is NOT deleted (still billed). "
                      "Try again, or 'qwen-session stop --force' to delete anyway.")
     dt, hours, eur = cost(s)
-    hc("server", "delete", NAME)
+    Q.wait_action(Q.api("DELETE", f"/servers/{s['id']}").get("action"), "deleting the server")
     subprocess.run(["qwen-web", "forget"])
-    msg = f"deleted {NAME}: ran {fmt(dt)}, billed {hours} h x €{hourly_price():.3f} = €{eur:.2f}"
-    log(msg)
+    log(f"deleted {Q.SERVER}: ran {fmt(dt)}, billed {hours} h = €{eur:.2f}")
     print(f"Server deleted. Ran {fmt(dt)} -> {hours} billed hour(s) = €{eur:.2f} incl. VAT.")
-    print("Your chats are safe in ~/qwen-chats/.")
+    print(f"Your chats are safe in {Q.CHATS}/.")
 
 
 def main():
     a = sys.argv[1:]
     cmd = a[0] if a else ""
-    chat = a[1] if len(a) > 1 else "default"
-    if cmd == "start":
-        start(chat)
-    elif cmd == "chat":
-        chat_cmd(chat)
-    elif cmd == "status":
-        status()
-    elif cmd == "stop":
-        stop(force="--force" in a)
-    elif cmd == "web":
-        subprocess.run(["qwen-web", "link"])
-    else:
-        print(__doc__)
+    chat = a[1] if len(a) > 1 and not a[1].startswith("-") else "default"
+    try:
+        if cmd == "setup":
+            setup()
+        elif cmd == "start":
+            start(chat)
+        elif cmd == "chat":
+            chat_cmd(chat)
+        elif cmd == "status":
+            status()
+        elif cmd == "stop":
+            stop(force="--force" in a)
+        elif cmd == "web":
+            subprocess.run(["qwen-web", "link"])
+        else:
+            print(__doc__)
+    except Q.ApiError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

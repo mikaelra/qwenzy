@@ -10,16 +10,18 @@
 
 --no = Norwegian: Qwen replies in Norwegian (bokmål), voices: Piper talesyntese, Chatterbox multilingual.
 Default English voices: Kokoro (af_sky), Chatterbox.
-Voice-mode rules for Qwen: ~/qwen4-hetzner/tts-test/voice-prompt.txt (edit freely).
+Voice-mode rules for Qwen: <repo>/tts-test/voice-prompt.txt (edit freely).
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
 
-DIR = Path.home() / "qwen4-hetzner" / "tts-test"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qwenzy as Q
+DIR = Q.ROOT / "tts-test"
 LAST = DIR / "last"
-KEY = Path.home() / ".ssh" / "qwen4_hetzner"
-KNOWN = Path.home() / ".config" / "qwen-chat" / "known_hosts"
-MODEL = "hf.co/satellitedown/Qwen4-35B-A3B-Abliterated-GGUF:Q4_K_M"
+KEY = Q.KEY
+KNOWN = Q.KNOWN
+MODEL = Q.MODEL
 ENGINES = {"en": [("kokoro", "/opt/tts"), ("chatterbox", "/opt/tts-cb")],
            "no": [("piper", "/opt/tts"), ("chatterbox", "/opt/tts-cb")]}
 REL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
@@ -44,12 +46,7 @@ SSHOPTS = ["-i", str(KEY), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=a
 
 
 def ip():
-    if os.environ.get("QWEN_IP"):
-        return os.environ["QWEN_IP"]
-    r = subprocess.run(["hcloud", "server", "ip", "qwen4"], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit("The Qwen server isn't running. Start it with: qwen-session start personal")
-    return r.stdout.strip()
+    return Q.server_ip()
 
 
 def ssh(host, cmd, **kw):
