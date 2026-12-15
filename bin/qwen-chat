@@ -7,6 +7,8 @@
 
 In chat:  /bye  quit (chat is already saved)   /show  print the whole chat so far
           /think  /nothink  toggle the model's visible reasoning
+          /file <path>  send a text file as one message
+          /paste  paste many lines as one message; end with a line holding only "."
 Voice (uses the server's speech recognition and voices, played on this PC):
           Enter on an empty line  record from the mic; Enter again to stop and send (Ctrl-C cancels)
           /voice  spoken replies on/off (on by default)    /en  /no  language you speak and get replies in
@@ -289,6 +291,29 @@ def main():
                 print(f"\033[2myou said:\033[0m {text}")
             if text == "/bye":
                 break
+            if text == "/paste":
+                print('Paste now; end with a line holding only "." (Ctrl-C cancels).')
+                lines = []
+                try:
+                    while (line := input()) != ".":
+                        lines.append(line)
+                except EOFError:
+                    pass
+                except KeyboardInterrupt:
+                    print("[cancelled]"); continue
+                text = "\n".join(lines).strip()
+                if not text:
+                    continue
+                print(f"[{len(text)} characters, sending as one message]")
+            elif text.startswith("/file "):
+                f = Path(text[6:].strip()).expanduser()
+                try:
+                    text = f.read_text().strip()
+                except Exception as e:
+                    print(f"[can't read {f}: {e}]"); continue
+                if not text:
+                    print("[file is empty]"); continue
+                print(f"[{f.name}: {len(text)} characters, sending as one message]")
             if text == "/voice":
                 speak = not speak
                 if speak and vstate != "ready":
