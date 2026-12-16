@@ -19,8 +19,19 @@ apt-get -o DPkg::Lock::Timeout=600 install -y -qq python3-venv bzip2 caddy qrenc
 python3 -m venv /opt/qwen-web/venv
 /opt/qwen-web/venv/bin/pip install -q fastapi 'uvicorn[standard]' faster-whisper 'sherpa-onnx<2' numpy
 
-# the page first, so text chat works while the voice models download
+# the page first, so text chat works while the voice models download.
+# Caddy keeps its HTTPS certificate on the encrypted disk, so later sessions reuse it instead of asking
+# Let's Encrypt again (it allows only 5 certificates a week for the same address; Hetzner often reuses the IP).
+mkdir -p /var/lib/qwen-web/caddy
+chown caddy:caddy /var/lib/qwen-web/caddy
+chmod 700 /var/lib/qwen-web/caddy
 cat > /etc/caddy/Caddyfile <<CADDY
+{
+	storage file_system {
+		root /var/lib/qwen-web/caddy
+	}
+}
+
 $HOST {
 	request_body {
 		max_size 50MB

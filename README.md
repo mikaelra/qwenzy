@@ -100,6 +100,8 @@ your PC anyway.
     **Back that key up.**
   - Sync never drops messages. If the PC and the phone both changed a chat, the phone's version is kept beside it
     as `<chat>.phone-<time>.json`.
+- **The HTTPS certificate** is kept on the encrypted disk and reused by later sessions. Let's Encrypt gives out only
+  5 certificates a week for the same address, and Hetzner often hands back the same IP.
 - **Ollama** is never reachable from the internet. Only SSH (key only) and HTTPS are open.
 - **The Hetzner API key** is given to the server, in memory only, so the phone's End button can delete the server.
   The web app itself can't read it. Anyone who broke into the server could use the key on your Hetzner project,
@@ -135,6 +137,8 @@ These parts are built, but haven't been tried for real yet. If one fails for you
   checked with made-up errors.
 - **`qwen-local` with a real model.** It was tested on a small PC with a stand-in for Ollama, plus the real voice
   app, voices and a small speech model. It hasn't run with real Ollama and a real model, and not on macOS.
+- **Reusing the HTTPS certificate.** Checked with Caddy's own test certificates on a PC: a restart reused the stored
+  one. It hasn't yet run on a real server with a Let's Encrypt certificate across two sessions.
 
 ## Known limits
 
