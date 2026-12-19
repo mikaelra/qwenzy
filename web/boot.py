@@ -93,8 +93,10 @@ def set_up(h):
     put("/run/qwen-web/hcloud-token", h["hcloud_token"], 0o600, "root:root")
     sh("cp /opt/qwen-web/app/qwen-end.path /opt/qwen-web/app/qwen-end.service /etc/systemd/system/ "
        "&& systemctl daemon-reload && systemctl enable --now qwen-end.path")
+    # Its own systemd unit: boot.py runs as one, and when boot.py exits systemd stops everything it started
+    # (a nohup'd child included).
     sh("[ -e /root/qwen-web-running ] || { rm -f /root/qwen-web-failed; "
-       "nohup bash /opt/qwen-web/app/setup.sh </dev/null >/dev/null 2>&1 & }")
+       "systemd-run --unit=qwen-web-setup --collect bash /opt/qwen-web/app/setup.sh >/dev/null 2>&1; }")
     log("set up; the phone page is installing")
 
 
