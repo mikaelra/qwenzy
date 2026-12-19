@@ -304,6 +304,7 @@ final class AppModel: ObservableObject {
         messages.append(Message(role: "assistant", content: "…"))
         let idx = messages.count - 1
         var got = ""
+        let started = Date()
         func show(_ s: String) { if idx < messages.count { messages[idx].content = s } }
         do {
             for try await ev in server.send(chat: current, text: text, lang: lang, speak: speak && voiceReady) {
@@ -313,6 +314,13 @@ final class AppModel: ObservableObject {
                     show(got)
                 case "audio":
                     if let id = ev.id { enqueue { try? await server.audio(id) } }
+                case "wait":
+                    // The server sends these every few seconds until the first words come. After a chat switch
+                    // Qwen re-reads the whole chat, which takes minutes for a long one: say so instead of a bare "…".
+                    if got.isEmpty {
+                        let t = Int(Date().timeIntervalSince(started))
+                        show("Qwen is reading the chat… \(t / 60):\(String(format: "%02d", t % 60))\n(a long chat can take several minutes after switching)")
+                    }
                 case "error":
                     status = ev.msg ?? ""
                 default:
