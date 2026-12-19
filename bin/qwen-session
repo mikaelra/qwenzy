@@ -178,7 +178,8 @@ def start(chat):
         print(f"Creating {Q.SERVER_TYPE} in {Q.LOCATION} at €{Q.hourly_price():.3f}/h. Takes a few minutes.")
         pub = ensure_hetzner_ssh_key()
         vol = ensure_volume()
-        user_data = CLOUD_INIT.read_text().replace("__SSH_PUBLIC_KEY__", pub).replace("__MODEL__", Q.MODEL)
+        user_data = (CLOUD_INIT.read_text().replace("__SSH_PUBLIC_KEY__", pub).replace("__MODEL__", Q.MODEL)
+                     .replace("__BOOT__", ""))     # the PC sets the server up itself over SSH
         try:
             r = Q.api("POST", "/servers", {"name": Q.SERVER, "server_type": Q.SERVER_TYPE, "location": Q.LOCATION,
                                            "image": Q.IMAGE, "ssh_keys": [Q.SSH_KEY_NAME], "user_data": user_data,
@@ -241,6 +242,8 @@ def stop(force=False):
         subprocess.run(["qwen-web", "forget"])
         print("No server running."); return
     ip = s["public_net"]["ipv4"]["ip"]
+    if not web_session_for(ip):
+        subprocess.run(["qwen-web", "adopt"], env=env_ip(ip), capture_output=True)   # started by the iPhone app
     if web_session_for(ip):
         print("Saving chats from the phone page to ~/qwen-chats/ and locking the disk ...")
         r = subprocess.run(["qwen-web", "lock"], env=env_ip(ip))

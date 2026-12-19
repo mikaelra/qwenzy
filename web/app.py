@@ -78,14 +78,26 @@ def need(req: Request):
 LOGIN_LOCK = threading.Lock()
 
 
+def owner_ok(key):
+    """The iPhone app's own login: a key made from your Hetzner API key, so the app can get into any session it
+    has the Hetzner key for, without a QR. Only its hash is on the server. It replaces the device that is in."""
+    want = read_opt(ETC / "owner-key.sha")
+    return bool(want and key) and hmac.compare_digest(sha(key), want)
+
+
 @app.post("/api/login")
 async def login(req: Request):
-    k = str((await req.json()).get("k", ""))
+    body = await req.json()
+    k, owner = str(body.get("k", "")), str(body.get("owner", ""))
     with LOGIN_LOCK:
-        if not hmac.compare_digest(sha(k), token_hash()):
+        if owner:
+            if not owner_ok(owner):
+                await asyncio.sleep(1)
+                raise HTTPException(401, "wrong owner key")
+        elif not hmac.compare_digest(sha(k), token_hash()):
             await asyncio.sleep(1)
             raise HTTPException(401, "wrong link")
-        if device():
+        elif device():
             raise HTTPException(403, "used")
         cookie = secrets.token_urlsafe(32)
         tmp = DEVICE.with_suffix(".tmp")
@@ -405,12 +417,16 @@ async def send(name: str, req: Request):
         events.put({"type": "_tts_done"})
 
     async def stream():
-        finished = set()
+        finished, quiet = set(), 0
         try:
             while len(finished) < 2:
                 try:
                     ev = await asyncio.to_thread(events.get, True, 0.5)
+                    quiet = 0
                 except queue.Empty:
+                    quiet += 1
+                    if quiet % 10 == 0:     # Qwen can think for minutes (first message: model load + whole chat);
+                        yield json.dumps({"type": "wait"}) + "\n"   # keep the line busy so no one gives up
                     continue
                 if ev["type"] in ("_llm_done", "_tts_done"):
                     finished.add(ev["type"])

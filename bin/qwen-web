@@ -8,6 +8,8 @@
   qwen-web sync <chat>      sync one chat between this PC and the server
   qwen-web sync --all       sync every chat the server has (qwen-session stop does this before deleting)
   qwen-web status           is the page up, is voice ready
+  qwen-web phone-setup      QR for the iPhone app: your Hetzner key + the chat disk's key, so the app can start
+                            and stop servers itself (needs qrencode: sudo dnf install qrencode / apt install qrencode)
 
 The link holds a secret key made fresh for each server, and it lets in only the first device that opens it.
 You can switch the PC off once the phone is in; the End button on the phone deletes the server.
@@ -16,7 +18,7 @@ Chats live in ~/qwen-chats/ as always. The server keeps its copies on an encrypt
 holds it in memory. Phone chats come back to this PC at the next 'qwen-session start'. Sync never drops messages: if the PC and the phone both added to the same chat, the phone's version is kept
 next to it as <chat>.phone-<time>.json.
 """
-import hashlib, io, json, os, re, secrets, shlex, subprocess, sys, tarfile, time
+import base64, hashlib, hmac, io, json, os, re, secrets, shlex, subprocess, sys, tarfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -103,10 +105,21 @@ def pc_key():
     return PC_KEY.read_text().strip()
 
 
+def owner_key(tok=None):
+    """The iPhone app's login key, made from the Hetzner API key (the app computes the same from its copy)."""
+    return hmac.new((tok or Q.token()).encode(), b"qwenzy owner", hashlib.sha256).hexdigest()
+
+
+def remote_token(ip):
+    """The phone link already on the server (e.g. the iPhone app started it), so redeploying keeps that phone in."""
+    r = ssh(ip, "cat /etc/qwen-web/token 2>/dev/null")
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
 def deploy(chat=None):
     ip = server_ip()
     old = session()
-    token = old["token"] if old and old["ip"] == ip else secrets.token_urlsafe(32)
+    token = old["token"] if old and old["ip"] == ip else (remote_token(ip) or secrets.token_urlsafe(32))
     host = ip.replace(".", "-") + ".sslip.io"
     created, price = server_info()
     cfg = dict(CONFIG, host=host, created=created, price_hourly=price, model=Q.MODEL, ctx=Q.CTX)
@@ -146,7 +159,11 @@ def deploy(chat=None):
     put(ip, "/etc/qwen-web/pc-key.sha", hashlib.sha256(pc_key().encode()).hexdigest(), "640", "root:qwenweb")
     put(ip, "/etc/qwen-web/voice-prompt.txt", VOICE_PROMPT.read_text() if VOICE_PROMPT.exists() else "", "640", "root:qwenweb")
     put(ip, "/etc/qwen-web/vocab.txt", VOCAB.read_text() if VOCAB.exists() else "", "640", "root:qwenweb")
+    put(ip, "/etc/qwen-web/owner-key.sha", hashlib.sha256(owner_key().encode()).hexdigest(), "640", "root:qwenweb")
     put(ip, "/run/qwen-web/hcloud-token", Q.token())
+    # the same settings on the chat disk, for sessions the iPhone app starts without this PC (web/boot.py reads them)
+    ssh(ip, "mkdir -p /var/lib/qwen-web/etc && chmod 700 /var/lib/qwen-web/etc && "
+            "cp /etc/qwen-web/pc-key.sha /etc/qwen-web/voice-prompt.txt /etc/qwen-web/vocab.txt /var/lib/qwen-web/etc/")
     # 4. end-from-phone trigger, then install the rest in the background
     ssh(ip, "cp /opt/qwen-web/app/qwen-end.path /opt/qwen-web/app/qwen-end.service /etc/systemd/system/ "
             "&& systemctl daemon-reload && systemctl enable --now qwen-end.path; "
@@ -296,6 +313,34 @@ def sync_all(s, summary=False):
     return ok
 
 
+def adopt():
+    """Take over a server this PC didn't set up (the iPhone app started it): remember its phone link, so sync,
+    'qwen-session stop' and 'qwen-web link' work as usual. Returns True if there is one."""
+    ip = server_ip()
+    s = session()
+    if s and s["ip"] == ip:
+        return True
+    token = remote_token(ip)
+    r = ssh(ip, "cat /etc/qwen-web/config.json 2>/dev/null")
+    if not token or r.returncode:
+        return False
+    write_session({"ip": ip, "host": json.loads(r.stdout)["host"], "token": token})
+    return True
+
+
+def phone_setup():
+    """Hetzner key + chat disk key as a QR for the iPhone app (Settings > Hetzner > Scan setup QR)."""
+    payload = json.dumps({"hcloud": Q.token(), "disk": base64.b64encode(volume_key()).decode()})
+    code = "qwenzy-setup:" + base64.urlsafe_b64encode(payload.encode()).decode()
+    try:
+        r = subprocess.run(["qrencode", "-t", "ANSIUTF8", "-m", "2", code], capture_output=True, text=True)
+    except FileNotFoundError:
+        sys.exit("This needs qrencode: sudo dnf install qrencode  (or: sudo apt install qrencode)")
+    print("\nScan this in the Qwenzy app (Hetzner > Set up > Scan setup QR). It holds your Hetzner key and the\n"
+          "key to your chat disk: don't photograph or share it. Clear the screen afterwards.\n")
+    print(r.stdout)
+
+
 def main():
     a = sys.argv[1:]
     cmd = a[0] if a else ""
@@ -319,6 +364,10 @@ def main():
             return
         ok = sync_all(s) if a[1] == "--all" else sync(s, a[1], quiet="--quiet" in a)
         sys.exit(0 if ok else 1)
+    elif cmd == "adopt":
+        sys.exit(0 if adopt() else 1)
+    elif cmd == "phone-setup":
+        phone_setup()
     elif cmd == "forget":            # used by qwen-session stop after the server is deleted
         SESSION.unlink(missing_ok=True)
     else:

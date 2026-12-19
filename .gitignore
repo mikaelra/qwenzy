@@ -8,6 +8,8 @@
 !/cloud-init.yaml
 !/bin/
 !/web/
+!/ios/
+!/.github/
 !/stt-test/
 /stt-test/*
 !/stt-test/transcribe.py

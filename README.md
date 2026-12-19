@@ -44,6 +44,9 @@ qwen-session stop          # save the phone's chats, lock the disk, delete the s
 When the server is up, `start` shows a QR code. Scan it with your phone. Once the phone is in, you can switch the
 PC off: the **End** button on the phone deletes the server.
 
+With the [iPhone app](ios/README.md) you can also start and stop the server from the phone, without the PC: run
+`qwen-web phone-setup` once and scan its QR in the app.
+
 | Command | What it does |
 |---|---|
 | `qwen-session setup` | Save or replace your API key, make an SSH key |
@@ -55,6 +58,7 @@ PC off: the **End** button on the phone deletes the server.
 | `qwen-chat [chat]` / `qwen-chat -l` | Chat in the terminal, by typing or by voice (Enter on an empty line records from the mic; `/voice`, `/en`, `/no`) / list chats |
 | `qwen-local setup` / `start [chat]` / `stop` | Run it all on your own PC instead (see below) |
 | `qwen-web link --new` | Make a new phone link; the phone using the old one is logged out |
+| `qwen-web phone-setup` | QR for the iPhone app, so it can start and stop the server itself (needs `qrencode`) |
 | `qwen-web sync <chat>` / `--all` | Sync chats between the PC and the server by hand |
 | `stt-test record` / `run [--no]` | Compare speech-to-text models on your own voice (`--no` = Norwegian, with NB-Whisper) |
 | `tts-test ask [--no] "..."` | Hear Qwen answer aloud with each voice (`--no` = Norwegian) |
@@ -124,6 +128,7 @@ and read past misheard words. Edit them freely.
 ```
 bin/          the commands; bin/qwenzy.py holds what they share (Hetzner API, paths, settings)
 web/          phone page: app.py (FastAPI), static/index.html, server setup, disk and end scripts, systemd units
+ios/          iPhone app (Swift): chat, hands-free with the phone locked, start/stop the server; see ios/README.md
 cloud-init.yaml   server boot: Ollama, then the model from the disk or from Hugging Face
 experiments/  measurements made while building this (boot times, speeds, voice and speech-to-text tests)
 ```
@@ -139,10 +144,16 @@ These parts are built, but haven't been tried for real yet. If one fails for you
   app, voices and a small speech model. It hasn't run with real Ollama and a real model, and not on macOS.
 - **Reusing the HTTPS certificate.** Checked with Caddy's own test certificates on a PC: a restart reused the stored
   one. It hasn't yet run on a real server with a Let's Encrypt certificate across two sessions.
+- **The iPhone app** ([ios/](ios/README.md)). Only compile-checked on GitHub's macOS runner so far; hands-free with the
+  phone locked hasn't run on a real phone yet.
+- **Starting the server from the iPhone app** (`web/boot.py`). The encrypted hand-over of the disk key was tested on a
+  PC against the same code; a real phone-started server hasn't run yet. Nor has the PC taking over a server the phone
+  started (`qwen-web adopt`, used by `qwen-session start` and `stop`).
 
 ## Known limits
 
-- **On iPhone, hands-free talk stops when the screen locks.** iOS pauses web pages; this needs a native app.
+- **On iPhone, the phone page's hands-free talk stops when the screen locks.** iOS pauses web pages. The iPhone app
+  in [ios/](ios/README.md) is built for that.
 - **The phone page uses Whisper large-v3** for speech to text. NB-Whisper Large is more accurate on Norwegian
   dialects but slower; see [experiments/03](experiments/03-speech-to-text.md).
 
