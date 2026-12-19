@@ -1,5 +1,7 @@
+import AVFoundation
 import CryptoKit
 import Foundation
+import UIKit
 import UserNotifications
 
 /// Starting and stopping the Hetzner server from the phone (see Hetzner.swift and web/boot.py).
@@ -86,6 +88,8 @@ extension AppModel {
 
     private func runStart(_ keys: HetznerKeys) async {
         let h = Hetzner(token: keys.token)
+        KeepAwake.shared.start()            // so the start carries on with the phone locked
+        defer { KeepAwake.shared.stop() }
         do {
             if hPrice == nil { hPrice = try await h.hourlyPrice() }
             var secret: Data
@@ -134,7 +138,7 @@ extension AppModel {
             }
             Boot.clearPending()
             startStep = "Chat disk unlocked. Installing the chat page (about 3 minutes)…"
-            await open(s, waitMinutes: 12)
+            await open(s, waitMinutes: 12, notify: true)
         } catch {
             if Task.isCancelled { return }     // Stop was tapped; it shows its own progress
             startStep = nil
@@ -143,7 +147,7 @@ extension AppModel {
     }
 
     /// Log in to the running server with the owner key and open the chat.
-    func open(_ s: HServer, waitMinutes: Double) async {
+    func open(_ s: HServer, waitMinutes: Double, notify: Bool = false) async {
         guard let keys = HetznerKeys.load() else { return }
         let host = Q.host(ip: s.ip)
         let srv = Server(host: host)
@@ -164,7 +168,18 @@ extension AppModel {
         startStep = nil
         server = srv
         UserDefaults.standard.set(host, forKey: "host")
+        KeepAwake.shared.stop()             // the chat sets up its own audio
         await connect()
+        if notify && screen == .chat && UIApplication.shared.applicationState != .active { notifyReady() }
+    }
+
+    /// "Qwen is ready" right away, for when the start finished with the app in the background or the phone locked.
+    func notifyReady() {
+        let c = UNMutableNotificationContent()
+        c.title = "Qwen is ready"
+        c.body = "The server is up. Open Qwenzy to chat."
+        c.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "ready", content: c, trigger: nil))
     }
 
     func openRunning() {
@@ -254,5 +269,37 @@ extension AppModel {
         let hours = max(1, Int(ceil(secs / 3600)))
         let cost = hPrice.map { String(format: " ≈ €%.2f", Double(hours) * $0) } ?? ""
         return String(format: "Running %dh %02dm · billed %d h", Int(secs) / 3600, (Int(secs) / 60) % 60, hours) + cost
+    }
+}
+
+/// Plays silence (mixed with other audio, so music keeps playing) while a server starts. iOS lets an app with the
+/// background audio mode keep running as long as it plays, so the start and the "ready" notification still happen
+/// with the phone locked. Stopped as soon as the chat opens or the start ends.
+@MainActor
+final class KeepAwake {
+    static let shared = KeepAwake()
+    private var player: AVAudioPlayer?
+
+    func start() {
+        guard player == nil else { return }
+        let silence = Audio.wav([Float](repeating: 0, count: 16000))     // one second, looped
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try AVAudioSession.sharedInstance().setActive(true)
+            let p = try AVAudioPlayer(data: silence)
+            p.numberOfLoops = -1
+            p.volume = 0
+            p.play()
+            player = p
+        } catch {
+            player = nil
+        }
+    }
+
+    func stop() {
+        guard let p = player else { return }
+        p.stop()
+        player = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 }

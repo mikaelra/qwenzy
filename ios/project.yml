@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.1.1"
     CURRENT_PROJECT_VERSION: "1"
     # which repo + commit a server the app starts gets its phone page code from (CI sets the commit it built)
     QWENZY_REPO: mikaelra/qwenzy
