@@ -190,7 +190,9 @@ final class Hetzner: @unchecked Sendable {
         struct K: Decodable { let public_key: String }
         struct L: Decodable { let ssh_keys: [K] }
         let l: L = try await get("/ssh_keys?name=\(Q.sshKeyName)")
-        if let k = l.ssh_keys.first { return k.public_key }
+        if let k = l.ssh_keys.first {   // Hetzner keeps the key as it was uploaded, often with a line break at the end
+            return k.public_key.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let priv: Curve25519.Signing.PrivateKey
         if let raw = Keychain.get("ssh-key"), let k = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) {
             priv = k
