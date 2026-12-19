@@ -124,10 +124,11 @@ extension AppModel {
                 "owner_key_sha": SHA256.hash(data: Data(keys.ownerKey.utf8)).map { String(format: "%02x", $0) }.joined(),
                 "host": Q.host(ip: s.ip), "created": s.created, "price_hourly": hPrice ?? 0, "model": Q.model, "ctx": Q.ctx,
             ]
-            let deadline = Date().addingTimeInterval(15 * 60)
+            // Counted from when the server was made, so coming back to the app doesn't restart the clock.
+            let deadline = (AppModel.date(s.created) ?? Date()).addingTimeInterval(15 * 60)
             while try await Boot.handOver(ip: s.ip, secret: secret, payload: payload) == .notYet {
                 if Date() > deadline {
-                    throw HetznerError(message: "the server didn't get ready in 15 minutes. Stop it so it isn't billed, and try again.", code: "")
+                    throw HetznerError(message: "the server didn't get ready in 15 minutes. Tap Delete now so it isn't billed, and try again.", code: "")
                 }
                 try await Task.sleep(for: .seconds(4))
             }
@@ -135,6 +136,7 @@ extension AppModel {
             startStep = "Chat disk unlocked. Installing the chat page (about 3 minutes)…"
             await open(s, waitMinutes: 12)
         } catch {
+            if Task.isCancelled { return }     // Stop was tapped; it shows its own progress
             startStep = nil
             hError = error.localizedDescription
         }

@@ -109,7 +109,15 @@ struct HomeView: View {
                     Button("No PC? Use a Hetzner key") { keyEntry = true }.font(.footnote)
                 } else if let step = model.startStep {
                     HStack(spacing: 10) { ProgressView(); Text(step) }
-                    if model.hServer != nil { Text(model.hRunning).font(.footnote).foregroundStyle(.secondary) }
+                    if model.hServer != nil {
+                        Text(model.hRunning).font(.footnote).foregroundStyle(.secondary)
+                        if step != "Stopping…" {
+                            Button(role: .destructive) { confirmDelete = true } label: {
+                                Label("Stop and delete server", systemImage: "stop.circle").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
                 } else if model.hServer != nil {
                     Text(model.hRunning).font(.headline)
                     Button { model.openRunning() } label: {
