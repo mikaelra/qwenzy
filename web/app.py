@@ -417,12 +417,16 @@ async def send(name: str, req: Request):
         events.put({"type": "_tts_done"})
 
     async def stream():
-        finished = set()
+        finished, quiet = set(), 0
         try:
             while len(finished) < 2:
                 try:
                     ev = await asyncio.to_thread(events.get, True, 0.5)
+                    quiet = 0
                 except queue.Empty:
+                    quiet += 1
+                    if quiet % 10 == 0:     # Qwen can think for minutes (first message: model load + whole chat);
+                        yield json.dumps({"type": "wait"}) + "\n"   # keep the line busy so no one gives up
                     continue
                 if ev["type"] in ("_llm_done", "_tts_done"):
                     finished.add(ev["type"])

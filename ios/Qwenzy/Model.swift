@@ -276,6 +276,24 @@ final class AppModel: ObservableObject {
 
     // ---------- sending ----------
 
+    /// The line to the server dropped before any of the reply came. The server keeps going and saves the reply, so
+    /// fetch the chat until it shows up (up to 10 minutes).
+    private func waitForSaved(_ text: String, _ show: (String) -> Void) async -> String? {
+        guard let server else { return nil }
+        let chat = current
+        show("Qwen is still thinking…")
+        for _ in 0..<120 {
+            if let m = try? await server.chat(chat), m.count >= 2,
+               m[m.count - 1].role == "assistant", m[m.count - 2].role == "user",
+               m[m.count - 2].content.trimmingCharacters(in: .whitespacesAndNewlines) == text {
+                return m[m.count - 1].content
+            }
+            try? await Task.sleep(for: .seconds(5))
+            if current != chat { return nil }
+        }
+        return nil
+    }
+
     func send(_ raw: String) async {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !sending, let server, !current.isEmpty else { return }
@@ -301,10 +319,12 @@ final class AppModel: ObservableObject {
                     break
                 }
             }
+            if got.isEmpty { got = await waitForSaved(text, show) ?? "" }
             if got.isEmpty { show("(no reply)") }
         } catch {
+            if got.isEmpty { got = await waitForSaved(text, show) ?? "" }
             show(got.isEmpty ? "(failed: \(error.localizedDescription))" : got)
-            failed(error)
+            if got.isEmpty { failed(error) }
         }
         sending = false
         if !talk { phase = .idle }
