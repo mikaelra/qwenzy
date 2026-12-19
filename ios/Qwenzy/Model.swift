@@ -47,6 +47,7 @@ final class AppModel: ObservableObject {
     private var playChain: Task<Void, Never>?
     private var playGen = 0
     private var billWarned = 0
+    private var pendingWarn: String?
     private var interrupted = false
     private var timers: [Timer] = []
 
@@ -239,12 +240,38 @@ final class AppModel: ObservableObject {
         bill = "Billed hour \(hour) ends in \(left) min. End before then, or hour \(hour + 1) starts (+€\(String(format: "%.2f", price)))."
         if billWarned != hour {
             billWarned = hour
-            audio.beep(660, ms: 120)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [audio] in audio.beep(660, ms: 120) }
-            if talk || speak, voiceReady, let server {
-                let say = "Billed hour \(hour) ends in \(left) minutes."
-                enqueue { try? await server.tts(say, lang: "en") }
+            pendingWarn = "Billed hour \(hour) ends in \(left) minutes."
+        }
+        deliverWarning()
+    }
+
+    /// The spoken bill warning waits for a pause: never in the middle of Qwen's answer or while you talk.
+    /// Checked on every tick; in hands-free it also goes right after Qwen's answer, before the listen beep.
+    private func deliverWarning() {
+        guard pendingWarn != nil, !sending else { return }
+        if talk {
+            guard listening, !heard else { return }     // you're talking or Qwen is busy: wait
+            listening = false
+            _ = audio.endRecording()
+            Task {
+                await playWarning()
+                if talk, !sending, !listening { listen(cue: true) }
             }
+        } else {
+            Task { await playWarning() }                // after any reply audio still playing
+        }
+    }
+
+    private func playWarning() async {
+        guard let say = pendingWarn else { return }
+        pendingWarn = nil
+        await playChain?.value
+        audio.beep(660, ms: 120)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [audio] in audio.beep(660, ms: 120) }
+        if talk || speak, voiceReady, let server {
+            try? await Task.sleep(for: .milliseconds(500))
+            enqueue { try? await server.tts(say, lang: "en") }
+            await playChain?.value
         }
     }
 
@@ -449,6 +476,7 @@ final class AppModel: ObservableObject {
             failed(error)
             if loggedOut(error) { return }
         }
+        if talk { await playWarning() }             // a bill warning that came while you talked or Qwen answered
         if talk { listen(cue: true) }
     }
 
