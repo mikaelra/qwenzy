@@ -49,6 +49,7 @@ You need a paid Apple Developer account.
    |---|---|
    | `IOS_BUNDLE_ID` | your own bundle id, e.g. `com.yourname.qwenzy` |
    | `IOS_TESTFLIGHT_ENABLED` | `true` |
+   | `CERTS_BRANCH` | optional: a branch of the certs repo, if it already holds another app's signing |
 
 4. **Actions → iPhone app → Run workflow** with *bootstrap* ticked. It registers the bundle id and creates the signing
    profile.
