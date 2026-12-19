@@ -1,0 +1,6 @@
+# `match` keeps the distribution certificate and provisioning profile in a PRIVATE git repo, encrypted with
+# MATCH_PASSWORD. MATCH_GIT_URL, MATCH_GIT_BASIC_AUTHORIZATION and MATCH_PASSWORD come from the environment.
+storage_mode("git")
+git_url(ENV["MATCH_GIT_URL"]) if ENV["MATCH_GIT_URL"]
+type("appstore")
+readonly(true)

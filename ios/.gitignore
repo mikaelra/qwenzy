@@ -1,0 +1,7 @@
+Qwenzy.xcodeproj/
+Qwenzy/Info.plist
+output/
+fastlane/report.xml
+fastlane/README.md
+.bundle/
+vendor/

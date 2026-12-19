@@ -124,6 +124,7 @@ and read past misheard words. Edit them freely.
 ```
 bin/          the commands; bin/qwenzy.py holds what they share (Hetzner API, paths, settings)
 web/          phone page: app.py (FastAPI), static/index.html, server setup, disk and end scripts, systemd units
+ios/          iPhone app (Swift): the phone page's chat plus hands-free with the phone locked; see ios/README.md
 cloud-init.yaml   server boot: Ollama, then the model from the disk or from Hugging Face
 experiments/  measurements made while building this (boot times, speeds, voice and speech-to-text tests)
 ```
@@ -139,10 +140,13 @@ These parts are built, but haven't been tried for real yet. If one fails for you
   app, voices and a small speech model. It hasn't run with real Ollama and a real model, and not on macOS.
 - **Reusing the HTTPS certificate.** Checked with Caddy's own test certificates on a PC: a restart reused the stored
   one. It hasn't yet run on a real server with a Let's Encrypt certificate across two sessions.
+- **The iPhone app** ([ios/](ios/README.md)). Only compile-checked on GitHub's macOS runner so far; hands-free with the
+  phone locked hasn't run on a real phone yet.
 
 ## Known limits
 
-- **On iPhone, hands-free talk stops when the screen locks.** iOS pauses web pages; this needs a native app.
+- **On iPhone, the phone page's hands-free talk stops when the screen locks.** iOS pauses web pages. The iPhone app
+  in [ios/](ios/README.md) is built for that.
 - **The phone page uses Whisper large-v3** for speech to text. NB-Whisper Large is more accurate on Norwegian
   dialects but slower; see [experiments/03](experiments/03-speech-to-text.md).
 

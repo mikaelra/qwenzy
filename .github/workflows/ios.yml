@@ -1,0 +1,89 @@
+name: iPhone app
+
+# Builds ios/ (the Qwenzy iPhone app) on a macOS runner.
+#   * Any push that touches ios/: compile check, unsigned, no secrets.
+#   * Run it by hand (Actions → iPhone app → Run workflow) once the secrets in ios/README.md exist and the
+#     repo variable IOS_TESTFLIGHT_ENABLED is "true": signs and uploads to TestFlight.
+#     Tick "bootstrap" the very first time: it registers the bundle id and makes the signing profile.
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: "First time only: register the bundle id and create signing, then stop"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "latest-stable"
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: ios
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Version
+        id: version
+        run: |
+          echo "build_number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build (unsigned)
+        if: github.event_name != 'workflow_dispatch' || vars.IOS_TESTFLIGHT_ENABLED != 'true'
+        run: bundle exec fastlane build_unsigned
+        env:
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+
+      - name: Sign + upload to TestFlight
+        if: github.event_name == 'workflow_dispatch' && vars.IOS_TESTFLIGHT_ENABLED == 'true'
+        run: bundle exec fastlane ${{ inputs.bootstrap && 'bootstrap_certs' || 'beta' }}
+        env:
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: |
+            ios/output/logs/**
+            ~/Library/Logs/gym/**
+          if-no-files-found: ignore
+          retention-days: 7
