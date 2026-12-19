@@ -132,6 +132,11 @@ final class Server: @unchecked Sendable {
         _ = try await data(request("/api/login", method: "POST", json: ["k": token]))
     }
 
+    /// The iPhone app's own login, with the key made from the Hetzner API key (no QR needed).
+    func login(owner: String) async throws {
+        _ = try await data(request("/api/login", method: "POST", json: ["owner": owner]))
+    }
+
     func chats() async throws -> ChatList { try await get("/api/chats") }
 
     func chat(_ name: String) async throws -> [Message] {

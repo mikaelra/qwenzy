@@ -78,14 +78,26 @@ def need(req: Request):
 LOGIN_LOCK = threading.Lock()
 
 
+def owner_ok(key):
+    """The iPhone app's own login: a key made from your Hetzner API key, so the app can get into any session it
+    has the Hetzner key for, without a QR. Only its hash is on the server. It replaces the device that is in."""
+    want = read_opt(ETC / "owner-key.sha")
+    return bool(want and key) and hmac.compare_digest(sha(key), want)
+
+
 @app.post("/api/login")
 async def login(req: Request):
-    k = str((await req.json()).get("k", ""))
+    body = await req.json()
+    k, owner = str(body.get("k", "")), str(body.get("owner", ""))
     with LOGIN_LOCK:
-        if not hmac.compare_digest(sha(k), token_hash()):
+        if owner:
+            if not owner_ok(owner):
+                await asyncio.sleep(1)
+                raise HTTPException(401, "wrong owner key")
+        elif not hmac.compare_digest(sha(k), token_hash()):
             await asyncio.sleep(1)
             raise HTTPException(401, "wrong link")
-        if device():
+        elif device():
             raise HTTPException(403, "used")
         cookie = secrets.token_urlsafe(32)
         tmp = DEVICE.with_suffix(".tmp")

@@ -4,8 +4,22 @@ A small native app that does what the phone page does, plus the one thing the pa
 keeps going with the phone locked**. Safari stops a web page's microphone when the screen locks, but a native app with
 iOS's background-audio mode keeps it running.
 
-It talks to the same server and API as the phone page (`web/app.py`), so nothing changes on the server:
+It talks to the same server and API as the phone page (`web/app.py`):
 
+- **Start and stop the Hetzner server from the phone**, no PC needed. Run `qwen-web phone-setup` on the PC once and
+  scan its QR: it gives the app your Hetzner API key and the chat disk's key, kept in the iPhone's Keychain. The home
+  screen then shows the price per started hour, a Start button, how long the server has run and what it has cost,
+  and Stop. How it works without SSH:
+  - The app creates the server with the same `cloud-init.yaml`, plus the repo and commit the app was built from and a
+    one-time value. The server downloads the phone page's code (`web/`) from that commit by itself.
+  - `web/boot.py` on the server then waits once for the app to hand over the disk key and the Hetzner key (for End).
+    It proves it's the server the app made (HMAC with the one-time value), and the hand-over is encrypted to a key
+    pair the server made at boot (X25519 + ChaCha20-Poly1305). Hetzner's settings only ever hold the one-time
+    value, which alone opens nothing.
+  - The app logs in with a key made from your Hetzner key (no QR); the PC tools write its hash on every server
+    they set up too, so the app can open sessions the PC started.
+  - If the PC runs `qwen-session start` or `stop` while the phone's server runs, it takes that server over
+    (`qwen-web adopt`) instead of logging the phone out, and saves the phone's chats as usual.
 - **Pairing:** scan the QR from `qwen-session web` (or copy the link and tap *Paste link*). Same one-device lock as the
   page. Each new session has a new link, so you scan once per session.
 - **Hands-free:** tap the mic, then lock the phone if you like. It listens, notices when you stop (same rule as the
@@ -15,6 +29,8 @@ It talks to the same server and API as the phone page (`web/app.py`), so nothing
   - A phone call pauses it; it picks up again after the call.
   - The lock screen's play/pause turns it on and off.
 - **Billing:** in the last 10 minutes of each paid hour it beeps twice and says how long is left, as well as showing it.
+  When the app started or saw the server, it also schedules a notification 10 minutes before each billed hour ends,
+  so the warning comes even when the app isn't open.
 - **End:** deletes the server, as on the page.
 - Typing, picking a chat and switching EN/NO work as on the page.
 
@@ -67,4 +83,5 @@ Written without a Mac, so it has only been compile-checked by CI. Not yet tried 
 - hands-free with the phone locked for a long stretch
 - echo cancelling with the loudspeaker (does Qwen's voice trigger a new turn?)
 - picking up again after a phone call, and Bluetooth headsets
-- the spoken billing warning
+- the spoken billing warning and the notifications
+- starting and stopping the server from the app (see the main README)

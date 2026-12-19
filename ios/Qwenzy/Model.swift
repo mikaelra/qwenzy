@@ -6,10 +6,10 @@ import SwiftUI
 /// The loop is the same as the phone page's (web/static/index.html), but runs natively so it keeps going when the phone is locked.
 @MainActor
 final class AppModel: ObservableObject {
-    enum Screen { case pair, chat, ended }
+    enum Screen { case home, chat, ended }
     enum Phase { case idle, listening, heard, thinking, speaking }
 
-    @Published var screen: Screen = .pair
+    @Published var screen: Screen = .home
     @Published var status = ""
     @Published var bill = ""
     @Published var busy = false
@@ -33,9 +33,17 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(pause, forKey: "pause") }
     }
 
+    // Hetzner, when this phone has the keys to start and stop the server itself (Hetzner.swift)
+    @Published var hasHetzner = HetznerKeys.load() != nil
+    @Published var hServer: HServer?
+    @Published var hPrice: Double?
+    @Published var startStep: String?
+    @Published var hError = ""
+    var hTask: Task<Void, Never>?
+
     private(set) var info: Status?
-    private var server: Server?
-    private let audio = Audio()
+    var server: Server?
+    let audio = Audio()
     private var playChain: Task<Void, Never>?
     private var playGen = 0
     private var billWarned = 0
@@ -54,18 +62,23 @@ final class AppModel: ObservableObject {
     init() {
         if let host = UserDefaults.standard.string(forKey: "host") {
             server = Server(host: host)
-            Task { await connect() }
+            Task {
+                await connect()
+                if screen == .home { status = "" }      // the last server is gone; that's normal, no need to say so
+            }
         }
         observeAudioSession()
         setUpRemoteCommands()
         timers.append(Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.billTick() }
         })
+        Task { await refreshHetzner() }
     }
 
     // ---------- pairing ----------
 
     func pair(_ text: String) async {
+        if text.hasPrefix("qwenzy-setup:") { await importSetup(text); return }
         guard let link = PairLink(text) else {
             status = "That isn't a Qwenzy link. It looks like https://…sslip.io/#k=…"
             return
@@ -89,29 +102,47 @@ final class AppModel: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            try await loadChats()
+            do {
+                try await loadChats()
+            } catch ServerError.notLoggedIn {
+                // this phone has the Hetzner key: log in with the owner key instead of a QR
+                guard let keys = HetznerKeys.load() else { throw ServerError.notLoggedIn }
+                try await server.login(owner: keys.ownerKey)
+                try await loadChats()
+            }
             screen = .chat
             status = ""
             await loadChat()
             Task { await pollStatus() }
         } catch ServerError.notLoggedIn {
-            screen = .pair
+            screen = .home
             status = "Scan the QR for this session (on your PC: qwen-session web)."
         } catch {
-            screen = .pair
+            screen = .home
             status = "Couldn't reach \(server.host): \(error.localizedDescription)"
         }
     }
 
     func forget() {
-        talkOff(nil)
+        goHome()
         UserDefaults.standard.removeObject(forKey: "host")
         server = nil
+    }
+
+    func reconnect() async {
+        if server == nil, let host = UserDefaults.standard.string(forKey: "host") { server = Server(host: host) }
+        await connect()
+    }
+
+    /// Back to the start screen; the server keeps running.
+    func goHome() {
+        talkOff(nil)
         info = nil
         messages = []
         chats = []
-        screen = .pair
+        screen = .home
         status = ""
+        Task { await refreshHetzner() }
     }
 
     // ---------- chats ----------
@@ -151,10 +182,10 @@ final class AppModel: ObservableObject {
         return false
     }
 
-    private func failed(_ error: Error) {
+    func failed(_ error: Error) {
         if loggedOut(error) {
             talkOff(nil)
-            screen = .pair
+            screen = .home
             status = "Logged out. Scan the QR for this session (on your PC: qwen-session web)."
         } else {
             status = error.localizedDescription
@@ -188,7 +219,7 @@ final class AppModel: ObservableObject {
     }
 
     private var created: Date? {
-        guard let c = info?.created, !c.isEmpty else { return nil }
+        guard let c = info?.created ?? hServer?.created, !c.isEmpty else { return nil }
         let f = ISO8601DateFormatter()
         if let d = f.date(from: c) { return d }
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -196,13 +227,16 @@ final class AppModel: ObservableObject {
     }
 
     /// Hetzner bills every started hour from when the server was created: warn in the last 10 minutes of each one.
-    private func billTick() {
-        guard screen == .chat, let created, let info, !info.local else { bill = ""; return }
+    var priceHourly: Double? { info?.price_hourly ?? hPrice }
+
+    func billTick() {
+        let running = screen == .chat ? !(info?.local ?? true) : hServer != nil
+        guard running, let created, let price = priceHourly else { bill = ""; return }
         let secs = Date().timeIntervalSince(created)
         let hour = Int(secs / 3600) + 1
         let left = Int(ceil((Double(hour) * 3600 - secs) / 60))
         guard left <= 10 else { bill = ""; return }
-        bill = "Billed hour \(hour) ends in \(left) min. End before then, or hour \(hour + 1) starts (+€\(String(format: "%.2f", info.price_hourly)))."
+        bill = "Billed hour \(hour) ends in \(left) min. End before then, or hour \(hour + 1) starts (+€\(String(format: "%.2f", price)))."
         if billWarned != hour {
             billWarned = hour
             audio.beep(660, ms: 120)
@@ -215,11 +249,11 @@ final class AppModel: ObservableObject {
     }
 
     var runtime: String {
-        guard let created, let info else { return "" }
+        guard let created, let price = priceHourly else { return "" }
         let secs = Date().timeIntervalSince(created)
         let hours = max(1, Int(ceil(secs / 3600)))
         return String(format: "Ran %dh %02dm, billed %d h ≈ €%.2f.", Int(secs) / 3600, (Int(secs) / 60) % 60,
-                      hours, Double(hours) * info.price_hourly)
+                      hours, Double(hours) * price)
     }
 
     var isLocal: Bool { info?.local ?? false }
@@ -232,7 +266,7 @@ final class AppModel: ObservableObject {
         } catch { failed(error) }
     }
 
-    private func showEnded() {
+    func showEnded() {
         talkOff(nil)
         stopPlayback()
         screen = .ended

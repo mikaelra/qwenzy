@@ -1,5 +1,8 @@
 #cloud-config
-# Template: qwen-session fills in __SSH_PUBLIC_KEY__ and __MODEL__ when it creates the server.
+# Template: qwen-session (or the iPhone app) fills in __SSH_PUBLIC_KEY__, __MODEL__ and __BOOT__ when it creates the
+# server. __BOOT__ is empty when the PC starts the server (the PC then sets it up over SSH). When the iPhone app starts
+# it, __BOOT__ says where to get the phone page's code (repo + commit) and holds a one-time check value; the server
+# then sets itself up and the app hands over the disk key over an encrypted channel (web/boot.py).
 users:
   - name: qwen
     shell: /usr/local/bin/qwen-chat
@@ -14,6 +17,9 @@ write_files:
       exec ollama run --think=false "$MODEL"
   - path: /etc/qwen-model
     content: "__MODEL__"
+  - path: /etc/qwen-boot.json
+    permissions: '0600'
+    content: '__BOOT__'
   - path: /usr/local/bin/qwen-model
     permissions: '0755'
     content: |
@@ -24,7 +30,7 @@ write_files:
       # to this server only, as before.
       MODEL=$(cat /etc/qwen-model)
       mark(){ echo "$1 $(date -u +%FT%T.%3NZ)" >> /root/marks; }
-      for i in $(seq 1 60); do mountpoint -q /var/lib/qwen-web && break; sleep 5; done
+      for i in $(seq 1 180); do mountpoint -q /var/lib/qwen-web && break; sleep 5; done
       if mountpoint -q /var/lib/qwen-web; then
         M=/var/lib/qwen-web/ollama/models
         mkdir -p $M && chown -R ollama:ollama /var/lib/qwen-web/ollama && chmod 700 /var/lib/qwen-web/ollama
@@ -43,6 +49,19 @@ runcmd:
   - mark(){ echo "$1 $(date -u +%FT%T.%3NZ)" >> /root/marks; }; mark boot_runcmd
   - echo /usr/local/bin/qwen-chat >> /etc/shells
   - ufw allow OpenSSH && ufw --force enable
+  - |
+    # started from the iPhone app: fetch the phone page's code and wait for the app to hand over the disk key
+    if [ -s /etc/qwen-boot.json ]; then
+      REPO=$(python3 -c "import json;print(json.load(open('/etc/qwen-boot.json'))['repo'])")
+      REF=$(python3 -c "import json;print(json.load(open('/etc/qwen-boot.json'))['ref'])")
+      mkdir -p /opt/qwenzy-src /opt/qwen-web/app
+      curl -fsSL --retry 5 "https://codeload.github.com/$REPO/tar.gz/$REF" | tar xz -C /opt/qwenzy-src --strip-components=1
+      cp -r /opt/qwenzy-src/web/. /opt/qwen-web/app/
+      export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=600 update -qq
+      apt-get -o DPkg::Lock::Timeout=600 install -y -qq python3-cryptography cryptsetup-bin qrencode
+      ufw allow 8000/tcp
+      systemd-run --unit=qwen-boot --property=StandardOutput=append:/root/qwen-boot.log python3 /opt/qwen-web/app/boot.py
+    fi
   - echo "ollama_install_start $(date -u +%FT%T.%3NZ)" >> /root/marks
   - export HOME=/root; curl -fsSL https://ollama.com/install.sh | sh
   - mkdir -p /etc/systemd/system/ollama.service.d; printf "[Service]\nEnvironment=OLLAMA_KEEP_ALIVE=-1\nEnvironment=OLLAMA_CONTEXT_LENGTH=32768\n" > /etc/systemd/system/ollama.service.d/keep.conf

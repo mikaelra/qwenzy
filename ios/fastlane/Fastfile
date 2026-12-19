@@ -11,6 +11,8 @@ OUTPUT_DIR   = "output"
 
 def xcargs
   parts = ["PRODUCT_BUNDLE_IDENTIFIER=#{BUNDLE_ID}"]
+  parts << "QWENZY_REPO=#{ENV['GITHUB_REPOSITORY']}" if ENV["GITHUB_REPOSITORY"].to_s != ""
+  parts << "QWENZY_REF=#{ENV['GITHUB_SHA']}" if ENV["GITHUB_SHA"].to_s != ""
   parts << "MARKETING_VERSION=#{ENV['APP_VERSION']}" if ENV["APP_VERSION"].to_s != ""
   parts << "CURRENT_PROJECT_VERSION=#{ENV['BUILD_NUMBER']}" if ENV["BUILD_NUMBER"].to_s != ""
   parts.join(" ")
