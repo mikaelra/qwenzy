@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
     @Published var bill = ""
     @Published var busy = false
     @Published var chats: [ChatInfo] = []
+    private var fresh: [String] = []
     @Published var current = UserDefaults.standard.string(forKey: "chat") ?? "" {
         didSet { UserDefaults.standard.set(current, forKey: "chat") }
     }
@@ -151,10 +152,27 @@ final class AppModel: ObservableObject {
     func loadChats() async throws {
         guard let server else { return }
         let list = try await server.chats()
-        chats = list.chats
-        if current.isEmpty || !list.chats.contains(where: { $0.name == current }) {
-            current = list.current.isEmpty ? (list.chats.first?.name ?? "") : list.current
+        fresh = fresh.filter { n in !list.chats.contains { $0.name == n } }
+        chats = fresh.map { ChatInfo(name: $0, messages: 0, updated: "") } + list.chats
+        if current.isEmpty || !chats.contains(where: { $0.name == current }) {
+            current = list.current.isEmpty ? (chats.first?.name ?? "") : list.current
         }
+    }
+
+    /// A new, empty chat. The server makes its file with the first message, so until then it lives only here.
+    func newChat(_ raw: String) {
+        guard !sending else { return }
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: " ", with: "-")
+        name = String(name.filter { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) })
+        while let f = name.first, !(f.isLetter || f.isNumber) { name.removeFirst() }
+        name = String(name.prefix(64))
+        guard !name.isEmpty else { status = "Chat names use letters, numbers, - and _"; return }
+        if !chats.contains(where: { $0.name == name }) {
+            fresh.insert(name, at: 0)
+            chats.insert(ChatInfo(name: name, messages: 0, updated: ""), at: 0)
+        }
+        choose(name)
     }
 
     func loadChat() async {
