@@ -185,6 +185,8 @@ struct ChatView: View {
     @EnvironmentObject var model: AppModel
     @State private var text = ""
     @State private var confirmEnd = false
+    @State private var naming = false
+    @State private var newName = ""
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -208,6 +210,15 @@ struct ChatView: View {
             }
             footer
         }
+        .alert("New chat", isPresented: $naming) {
+            TextField("name", text: $newName)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Create") { model.newChat(newName) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It starts empty, so Qwen answers fast. It is saved with your first message.")
+        }
         .confirmationDialog("End the session now?", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("End session", role: .destructive) { Task { await model.endSession() } }
         } message: {
@@ -223,6 +234,8 @@ struct ChatView: View {
                 ForEach(model.chats) { c in
                     Button("\(c.name)  (\(c.messages))") { model.choose(c.name) }
                 }
+                Divider()
+                Button { newName = ""; naming = true } label: { Label("New chat…", systemImage: "plus") }
             } label: {
                 HStack(spacing: 4) {
                     Text(model.current.isEmpty ? "chat" : model.current).bold()
