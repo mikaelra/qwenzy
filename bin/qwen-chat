@@ -262,7 +262,14 @@ def main():
     # if the phone page (qwen-web) is up: take in what was said on the phone, and show this chat there.
     # (on your own PC the voice app reads ~/qwen-chats itself, so there's nothing to copy)
     if not LOCAL:
-        subprocess.run(["qwen-web", "open", name], capture_output=True)
+        ip = server_ip()
+        env = dict(os.environ, QWEN_IP=ip)   # so qwen-web needn't ask Hetzner for it on every save
+        r = subprocess.run(["qwen-web", "open", name], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        said = (r.stdout + r.stderr).strip()
+        if r.returncode:
+            print(f"[this chat isn't synced with the phone: {said or 'qwen-web open failed'}]")
+        elif said:
+            print(f"[{said}]")
     chat = json.loads(path.read_text()) if path.exists() else {"model": MODEL, "messages": []}
     think = False
 
@@ -273,9 +280,15 @@ def main():
         except Exception:
             sys.exit(f"Ollama isn't answering on {ollama}. Start it with: qwen-local start")
     else:
-        tunnel, port, wport = open_tunnel(server_ip())
+        tunnel, port, wport = open_tunnel(ip)
         ollama, web = f"http://127.0.0.1:{port}", f"http://127.0.0.1:{wport}"
     syncer = None
+
+    def sync_done():
+        """Wait for the last sync, and say so if it failed."""
+        if syncer and syncer.wait():
+            print(f"[saved on this PC, but not synced with the phone. Try: qwen-web sync {name}]")
+
     voice = Voice(web)
     bill = BillClock(enabled=not LOCAL)
     vstate = voice.status()
@@ -386,9 +399,8 @@ def main():
             chat["updated"] = time.strftime("%Y-%m-%d %H:%M")
             save(path, chat)
             if not LOCAL:
-                if syncer:
-                    syncer.wait()
-                syncer = subprocess.Popen(["qwen-web", "sync", name, "--quiet"],
+                sync_done()
+                syncer = subprocess.Popen(["qwen-web", "sync", name, "--quiet"], env=env, stdin=subprocess.DEVNULL,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if done and done.get("prompt_eval_count", 0) + done.get("eval_count", 0) > CTX * 0.9:
                 print(f"[note: this chat is near the {CTX}-token memory limit; oldest parts will be dropped]")
@@ -396,8 +408,7 @@ def main():
         voice.stop()
         if tunnel:
             tunnel.terminate()
-        if syncer:
-            syncer.wait()
+        sync_done()
 
 
 if __name__ == "__main__":

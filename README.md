@@ -148,7 +148,7 @@ These parts are built, but haven't been tried for real yet. If one fails for you
   phone locked hasn't run on a real phone yet.
 - **Starting the server from the iPhone app** (`web/boot.py`). The encrypted hand-over of the disk key was tested on a
   PC against the same code; a real phone-started server hasn't run yet. Nor has the PC taking over a server the phone
-  started (`qwen-web adopt`, used by `qwen-session start` and `stop`).
+  started, when `qwen-chat`, `qwen-web sync` or `qwen-session stop` does it by itself (`qwen-web adopt` by hand has worked).
 
 ## Known limits
 

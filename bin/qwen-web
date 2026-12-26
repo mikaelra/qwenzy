@@ -191,8 +191,16 @@ def new_link():
 
 
 def open_chat(s, name):
-    if re.fullmatch(NAME, name) and sync(s, name, quiet=True):
-        ssh(s["ip"], f"echo {shlex.quote(name)} > /var/lib/qwen-web/current && chown qwenweb: /var/lib/qwen-web/current")
+    """Returns True if the chat is synced and the phone will open it."""
+    if not re.fullmatch(NAME, name):
+        print(f"'{name}' can't be shown on the phone: use only letters, digits, '.', '_' and '-' in the name.")
+        return False
+    if not sync(s, name):
+        return False
+    r = ssh(s["ip"], f"echo {shlex.quote(name)} > /var/lib/qwen-web/current && chown qwenweb: /var/lib/qwen-web/current")
+    if r.returncode:
+        print(f"'{name}' is synced, but the phone won't open it by itself ({r.stderr.strip()})")
+    return r.returncode == 0
 
 
 def lock():
@@ -328,6 +336,15 @@ def adopt():
     return True
 
 
+def running_session():
+    """The phone page of the server that runs now, taking it over first if the iPhone app started that server.
+    Exits with an error if there is none, so a sync that copied nothing never looks like it worked."""
+    if not adopt():
+        sys.exit("Not synced: couldn't connect to the phone page on the running server. It may still be starting; "
+                 "try again in a few minutes, or install it with: qwen-web deploy")
+    return session()
+
+
 def phone_setup():
     """Hetzner key + chat disk key as a QR for the iPhone app (Settings > Hetzner > Scan setup QR)."""
     payload = json.dumps({"hcloud": Q.token(), "disk": base64.b64encode(volume_key()).decode()})
@@ -355,13 +372,9 @@ def main():
     elif cmd == "status":
         s = session(); print(f"Qwen web: {state(s) if s else 'not set up on this server'}")
     elif cmd == "open" and len(a) > 1:
-        s = session()
-        if s:
-            open_chat(s, a[1])
+        sys.exit(0 if open_chat(running_session(), a[1]) else 1)
     elif cmd == "sync" and len(a) > 1:
-        s = session()
-        if not s:
-            return
+        s = running_session()
         ok = sync_all(s) if a[1] == "--all" else sync(s, a[1], quiet="--quiet" in a)
         sys.exit(0 if ok else 1)
     elif cmd == "adopt":
